@@ -4,6 +4,7 @@ package services
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/klauspost/compress/zip"
 	"github.com/vrischmann/userdir"
+	"gopkg.in/yaml.v3"
 )
 
 // ExportConnectionsToBytes exports connections as zip bytes for web download
@@ -38,6 +40,43 @@ func (c *connectionService) ExportConnectionsToBytes() ([]byte, string, error) {
 	}
 
 	if _, err = io.Copy(headerWriter, inputFile); err != nil {
+		return nil, "", err
+	}
+
+	if err = zipWriter.Close(); err != nil {
+		return nil, "", err
+	}
+
+	return buf.Bytes(), filename, nil
+}
+
+// ExportSelectedConnectionsToBytes exports selected connections and groups as zip bytes for web download
+func (c *connectionService) ExportSelectedConnectionsToBytes(names []string, groups []string) ([]byte, string, error) {
+	const connectionFilename = "connections.yaml"
+	filename := "connections_" + time.Now().Format("20060102150405") + ".zip"
+
+	filtered := c.conns.FilterConnections(names, groups)
+	if len(filtered) == 0 {
+		return nil, "", errors.New("no match connection")
+	}
+
+	yamlBytes, err := yaml.Marshal(&filtered)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var buf bytes.Buffer
+	zipWriter := zip.NewWriter(&buf)
+
+	headerWriter, err := zipWriter.CreateHeader(&zip.FileHeader{
+		Name:   connectionFilename,
+		Method: zip.Deflate,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+
+	if _, err = headerWriter.Write(yamlBytes); err != nil {
 		return nil, "", err
 	}
 

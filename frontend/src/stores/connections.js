@@ -3,8 +3,10 @@ import { get, isEmpty, isObject, union, uniq } from 'lodash'
 import {
     CreateGroup,
     DeleteConnection,
+    DeleteConnections,
     DeleteGroup,
     ExportConnections,
+    ExportSelectedConnections,
     GetConnection,
     ImportConnections,
     ListConnection,
@@ -426,6 +428,36 @@ const useConnectionStore = defineStore('connections', {
         },
 
         /**
+         * batch remove connections and groups
+         * @param {string[]} serverNames
+         * @param {string[]} groupPaths
+         * @returns {Promise<{success: boolean, [msg]: string}>}
+         */
+        async deleteConnections(serverNames = [], groupPaths = []) {
+            if (isEmpty(serverNames) && isEmpty(groupPaths)) {
+                return { success: true }
+            }
+            const browser = useBrowserStore()
+            const affectedServers = new Set(serverNames)
+            for (const groupPath of groupPaths) {
+                for (const s of this.collectServersInGroup(groupPath)) {
+                    affectedServers.add(s)
+                }
+            }
+            for (const serverName of affectedServers) {
+                if (browser.isConnected(serverName)) {
+                    await browser.closeConnection(serverName)
+                }
+            }
+            const { success, msg } = await DeleteConnections(serverNames, groupPaths)
+            if (!success) {
+                return { success: false, msg }
+            }
+            await this.initConnections(true)
+            return { success: true }
+        },
+
+        /**
          * create a connection group
          * @param name
          * @returns {Promise<{success: boolean, [msg]: string}>}
@@ -573,7 +605,7 @@ const useConnectionStore = defineStore('connections', {
             const {
                 success,
                 msg,
-                data: { path = '' },
+                data: { path = '' } = {},
             } = await ExportConnections()
             if (!success) {
                 if (!isEmpty(msg)) {
@@ -583,6 +615,28 @@ const useConnectionStore = defineStore('connections', {
             }
 
             $message.success(i18nGlobal.t('dialogue.handle_succ'))
+        },
+
+        /**
+         * export selected connections and groups to zip
+         * @param {string[]} serverNames
+         * @param {string[]} groupPaths
+         * @return {Promise<boolean>}
+         */
+        async exportSelectedConnections(serverNames = [], groupPaths = []) {
+            if (isEmpty(serverNames) && isEmpty(groupPaths)) {
+                return false
+            }
+            const { success, msg } = await ExportSelectedConnections(serverNames, groupPaths)
+            if (!success) {
+                if (!isEmpty(msg)) {
+                    $message.error(msg)
+                }
+                return false
+            }
+
+            $message.success(i18nGlobal.t('dialogue.handle_succ'))
+            return true
         },
 
         /**

@@ -25,6 +25,7 @@ import (
 	sshagent "github.com/xanzy/ssh-agent"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/net/proxy"
+	"gopkg.in/yaml.v3"
 )
 
 type cmdHistoryItem struct {
@@ -426,6 +427,17 @@ func (c *connectionService) DeleteConnection(name string) (resp types.JSResp) {
 	return
 }
 
+// DeleteConnections batch remove connections and groups
+func (c *connectionService) DeleteConnections(names []string, groups []string) (resp types.JSResp) {
+	err := c.conns.DeleteConnections(names, groups)
+	if err != nil {
+		resp.Msg = err.Error()
+		return
+	}
+	resp.Success = true
+	return
+}
+
 // SaveSortedConnection save sorted connection after drag
 func (c *connectionService) SaveSortedConnection(sortedConns types.Connections) (resp types.JSResp) {
 	err := c.conns.SaveSortedConnection(sortedConns)
@@ -553,6 +565,69 @@ func (c *connectionService) ExportConnections() (resp types.JSResp) {
 	}
 
 	if _, err = io.Copy(headerWriter, inputFile); err != nil {
+		resp.Msg = err.Error()
+		return
+	}
+
+	resp.Success = true
+	resp.Data = struct {
+		Path string `json:"path"`
+	}{
+		Path: filepath,
+	}
+	return
+}
+
+// ExportSelectedConnections export selected connections and groups to zip file
+func (c *connectionService) ExportSelectedConnections(names []string, groups []string) (resp types.JSResp) {
+	filtered := c.conns.FilterConnections(names, groups)
+	if len(filtered) == 0 {
+		resp.Msg = "no match connection"
+		return
+	}
+
+	yamlBytes, err := yaml.Marshal(&filtered)
+	if err != nil {
+		resp.Msg = err.Error()
+		return
+	}
+
+	defaultFileName := "connections_" + time.Now().Format("20060102150405") + ".zip"
+	filepath, err := SaveFileDialog(c.ctx, SaveDialogOptions{
+		ShowHiddenFiles: true,
+		DefaultFilename: defaultFileName,
+		Filters: []FileFilter{
+			{
+				Pattern: "*.zip",
+			},
+		},
+	})
+	if err != nil {
+		resp.Msg = err.Error()
+		return
+	}
+
+	const connectionFilename = "connections.yaml"
+	outputFile, err := os.Create(filepath)
+	if err != nil {
+		resp.Msg = err.Error()
+		return
+	}
+	defer outputFile.Close()
+
+	zipWriter := zip.NewWriter(outputFile)
+	defer zipWriter.Close()
+
+	headerWriter, err := zipWriter.CreateHeader(&zip.FileHeader{
+		Name:   connectionFilename,
+		Method: zip.Deflate,
+	})
+	if err != nil {
+		resp.Msg = err.Error()
+		return
+	}
+
+	if _, err = headerWriter.Write(yamlBytes); err != nil {
 		resp.Msg = err.Error()
 		return
 	}

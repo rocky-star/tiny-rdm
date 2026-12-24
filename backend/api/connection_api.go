@@ -61,6 +61,18 @@ func registerConnectionRoutes(rg *gin.RouterGroup) {
 		c.JSON(http.StatusOK, services.Connection().DeleteConnection(name))
 	})
 
+	g.POST("/batch-delete", func(c *gin.Context) {
+		var req struct {
+			Names  []string `json:"names"`
+			Groups []string `json:"groups"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
+			return
+		}
+		c.JSON(http.StatusOK, services.Connection().DeleteConnections(req.Names, req.Groups))
+	})
+
 	g.POST("/group/create", func(c *gin.Context) {
 		var req struct {
 			Name string `json:"name"`
@@ -127,6 +139,27 @@ func registerConnectionRoutes(rg *gin.RouterGroup) {
 		data, filename, err := services.Connection().ExportConnectionsToBytes()
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, types.JSResp{Msg: "export failed"})
+			return
+		}
+		c.Header("Content-Disposition", "attachment; filename="+filename)
+		c.Header("Content-Type", "application/zip")
+		c.Header("Content-Length", fmt.Sprintf("%d", len(data)))
+		c.Data(http.StatusOK, "application/zip", data)
+	})
+
+	// Web-specific: download selected connections as zip file
+	g.POST("/export-selected-download", func(c *gin.Context) {
+		var req struct {
+			Names  []string `json:"names"`
+			Groups []string `json:"groups"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
+			return
+		}
+		data, filename, err := services.Connection().ExportSelectedConnectionsToBytes(req.Names, req.Groups)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, types.JSResp{Msg: err.Error()})
 			return
 		}
 		c.Header("Content-Disposition", "attachment; filename="+filename)

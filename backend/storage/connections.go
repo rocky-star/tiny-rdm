@@ -552,3 +552,112 @@ func (c *ConnectionsStorage) DeleteGroup(group string, includeConnection bool) e
 
 	return c.saveConnections(kept)
 }
+
+// DeleteConnections atomically removes specified connections and groups (including nested subgroups)
+func (c *ConnectionsStorage) DeleteConnections(names []string, groups []string) error {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	if len(names) == 0 && len(groups) == 0 {
+		return nil
+	}
+
+	nameSet := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		if len(n) > 0 {
+			nameSet[n] = struct{}{}
+		}
+	}
+
+	matchGroup := func(groupName string) bool {
+		for _, g := range groups {
+			if isGroupOrDescendant(groupName, g) {
+				return true
+			}
+		}
+		return false
+	}
+
+	conns := c.getConnections()
+	var kept types.Connections
+	updated := false
+
+	for _, conn := range conns {
+		if conn.Type == "group" {
+			if matchGroup(conn.Name) {
+				updated = true
+				continue
+			}
+			var subKept types.Connections
+			for _, subConn := range conn.Connections {
+				if _, ok := nameSet[subConn.Name]; ok {
+					updated = true
+					continue
+				}
+				subKept = append(subKept, subConn)
+			}
+			conn.Connections = subKept
+			kept = append(kept, conn)
+		} else {
+			if _, ok := nameSet[conn.Name]; ok {
+				updated = true
+				continue
+			}
+			kept = append(kept, conn)
+		}
+	}
+
+	if !updated {
+		return errors.New("no match connection")
+	}
+
+	return c.saveConnections(kept)
+}
+
+// FilterConnections returns a subset of connections matching the given server names and group paths
+func (c *ConnectionsStorage) FilterConnections(names []string, groups []string) types.Connections {
+	nameSet := make(map[string]struct{}, len(names))
+	for _, n := range names {
+		if len(n) > 0 {
+			nameSet[n] = struct{}{}
+		}
+	}
+
+	matchGroup := func(groupName string) bool {
+		for _, g := range groups {
+			if isGroupOrDescendant(groupName, g) {
+				return true
+			}
+		}
+		return false
+	}
+
+	conns := c.getConnections()
+	var filtered types.Connections
+
+	for _, conn := range conns {
+		if conn.Type == "group" {
+			if matchGroup(conn.Name) {
+				filtered = append(filtered, conn)
+				continue
+			}
+			var subFiltered types.Connections
+			for _, subConn := range conn.Connections {
+				if _, ok := nameSet[subConn.Name]; ok {
+					subFiltered = append(subFiltered, subConn)
+				}
+			}
+			if len(subFiltered) > 0 {
+				groupCopy := conn
+				groupCopy.Connections = subFiltered
+				filtered = append(filtered, groupCopy)
+			}
+		} else {
+			if _, ok := nameSet[conn.Name]; ok {
+				filtered = append(filtered, conn)
+			}
+		}
+	}
+
+	return filtered
+}

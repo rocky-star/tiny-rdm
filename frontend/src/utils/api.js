@@ -67,6 +67,10 @@ export function DeleteConnection(name) {
     return del('/connection/delete', { name })
 }
 
+export function DeleteConnections(names, groups) {
+    return post('/connection/batch-delete', { names, groups })
+}
+
 export function CreateGroup(name) {
     return post('/connection/group/create', { name })
 }
@@ -92,6 +96,38 @@ export async function ExportConnections() {
     try {
         const resp = await fetch(`${API_BASE}/connection/export-download`, {
             credentials: 'same-origin',
+        })
+        if (resp.status === 401) {
+            window.dispatchEvent(new Event('rdm:unauthorized'))
+            return { success: false, msg: 'unauthorized' }
+        }
+        if (!resp.ok) {
+            const err = await resp.json().catch(() => ({}))
+            return { success: false, msg: err.msg || 'export failed' }
+        }
+        const blob = await resp.blob()
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        const disposition = resp.headers.get('Content-Disposition') || ''
+        const match = disposition.match(/filename=(.+)/)
+        a.download = match ? match[1] : 'connections.zip'
+        a.href = url
+        a.click()
+        URL.revokeObjectURL(url)
+        return { success: true, data: { path: '' } }
+    } catch {
+        return { success: false, msg: 'export failed' }
+    }
+}
+
+export async function ExportSelectedConnections(names, groups) {
+    // Web mode: trigger browser download of selected connections zip
+    try {
+        const resp = await fetch(`${API_BASE}/connection/export-selected-download`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ names, groups }),
         })
         if (resp.status === 401) {
             window.dispatchEvent(new Event('rdm:unauthorized'))

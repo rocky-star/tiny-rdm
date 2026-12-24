@@ -206,3 +206,60 @@ func TestCreateUpdateAndSortNestedConnections(t *testing.T) {
 		t.Fatalf("expected redis-1 config preserved after sort, got %+v", c)
 	}
 }
+
+func TestBatchDeleteAndFilterConnections(t *testing.T) {
+	store := newTestConnectionsStorage(t)
+
+	_ = store.CreateGroup("prod")
+	_ = store.CreateGroup("prod::cache")
+	_ = store.CreateGroup("empty-group")
+	_ = store.CreateConnection(types.ConnectionConfig{Name: "top-1", Addr: "10.0.0.1", Port: 6379})
+	_ = store.CreateConnection(types.ConnectionConfig{Name: "top-2", Addr: "10.0.0.2", Port: 6379})
+	_ = store.CreateConnection(types.ConnectionConfig{Name: "prod-1", Group: "prod", Addr: "10.0.0.3", Port: 6379})
+	_ = store.CreateConnection(types.ConnectionConfig{Name: "prod-2", Group: "prod", Addr: "10.0.0.4", Port: 6379})
+	_ = store.CreateConnection(types.ConnectionConfig{Name: "cache-1", Group: "prod::cache", Addr: "10.0.0.5", Port: 6379})
+
+	// FilterConnections: partial server in group + top-level server + empty group
+	filtered := store.FilterConnections([]string{"top-1", "prod-1"}, []string{"empty-group"})
+	if len(filtered) != 3 {
+		t.Fatalf("expected 3 filtered top-level entries, got %d: %+v", len(filtered), filtered)
+	}
+	foundProdGroup := false
+	foundEmptyGroup := false
+	foundTop1 := false
+	for _, item := range filtered {
+		if item.Type == "group" && item.Name == "prod" {
+			foundProdGroup = true
+			if len(item.Connections) != 1 || item.Connections[0].Name != "prod-1" {
+				t.Fatalf("expected prod group to only contain prod-1, got %+v", item.Connections)
+			}
+		} else if item.Type == "group" && item.Name == "empty-group" {
+			foundEmptyGroup = true
+		} else if item.Type != "group" && item.Name == "top-1" {
+			foundTop1 = true
+		}
+	}
+	if !foundProdGroup || !foundEmptyGroup || !foundTop1 {
+		t.Fatalf("unexpected filtered result: %+v", filtered)
+	}
+
+	// FilterConnections: whole group cascades to nested subgroups
+	filteredGroup := store.FilterConnections(nil, []string{"prod"})
+	if len(filteredGroup) != 2 {
+		t.Fatalf("expected 2 groups (prod and prod::cache), got %d: %+v", len(filteredGroup), filteredGroup)
+	}
+
+	// DeleteConnections: delete nested group prod (cascades to prod::cache) and top-1
+	if err := store.DeleteConnections([]string{"top-1"}, []string{"prod"}); err != nil {
+		t.Fatalf("DeleteConnections failed: %v", err)
+	}
+	if store.GetConnection("top-1") != nil || store.GetConnection("prod-1") != nil || store.GetConnection("cache-1") != nil {
+		t.Fatalf("expected top-1, prod-1, cache-1 to be deleted")
+	}
+	if store.GetGroup("prod") != nil || store.GetGroup("prod::cache") != nil {
+		t.Fatalf("expected prod and prod::cache to be deleted")
+	}
+	if store.GetConnection("top-2") == nil || store.GetGroup("empty-group") == nil {
+		t.Fatalf("expected top-2 and empty-group to remain")
+	}
+}
