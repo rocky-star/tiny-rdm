@@ -78,6 +78,7 @@
   "interface": {
     "new_conn": "Add Connection",
     "new_group": "Add Group",
+    "new_sub_group": "Add Subgroup",
     "disconnect_all": "Disconnect All",
     "status": "Status",
     "filter": "Filter",
@@ -169,7 +170,7 @@
     "browser": "Data Browser",
     "log": "Log",
     "wechat_official": "WeChat Official Account",
-    "follow_x": "Follow \uD835\uDD4F",
+    "follow_x": "Follow 𝕏",
     "github": "Github",
     "logout": "Sign Out"
   },
@@ -179,7 +180,7 @@
     "opening_connection": "Opening Connection...",
     "interrupt_connection": "Cancel",
     "remove_tip": "{type} \"{name}\" will be deleted",
-    "remove_group_tip": "Group \"{name}\" and all its connections will be deleted",
+    "remove_group_tip": "Group \"{name}\" and all its subgroups and connections will be deleted",
     "rename_binary_key_fail": "Renaming binary key is not supported",
     "handle_succ": "Success!",
     "handle_cancel": "Operation canceled.",
@@ -289,7 +290,10 @@
     "group": {
       "name": "Group Name",
       "rename": "Rename Group",
-      "new": "New Group"
+      "new": "New Group",
+      "parent": "Parent Group",
+      "root": "None (Top Level)",
+      "duplicate_name": "A group with the same name already exists at this level"
     },
     "key": {
       "new": "New Key",

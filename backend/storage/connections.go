@@ -3,12 +3,60 @@ package storage
 import (
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"tinyrdm/backend/consts"
 	"tinyrdm/backend/types"
 
 	"gopkg.in/yaml.v3"
 )
+
+func validateGroupPath(groupPath string) error {
+	if len(strings.TrimSpace(groupPath)) == 0 {
+		return errors.New("group name cannot be empty")
+	}
+	parts := strings.Split(groupPath, consts.GROUP_SEPARATOR)
+	for _, part := range parts {
+		if len(strings.TrimSpace(part)) == 0 {
+			return errors.New("invalid group name")
+		}
+		if strings.ContainsAny(part, "/\\") {
+			return errors.New("group name contains illegal characters")
+		}
+	}
+	return nil
+}
+
+func isGroupOrDescendant(groupName, targetPath string) bool {
+	if len(targetPath) == 0 {
+		return false
+	}
+	return groupName == targetPath || strings.HasPrefix(groupName, targetPath+consts.GROUP_SEPARATOR)
+}
+
+func parentGroupPath(groupPath string) string {
+	idx := strings.LastIndex(groupPath, consts.GROUP_SEPARATOR)
+	if idx < 0 {
+		return ""
+	}
+	return groupPath[:idx]
+}
+
+func insertGroupNearParent(conns types.Connections, newGroup types.Connection) types.Connections {
+	parent := parentGroupPath(newGroup.Name)
+	if len(parent) > 0 {
+		insertIdx := -1
+		for i, conn := range conns {
+			if conn.Type == "group" && isGroupOrDescendant(conn.Name, parent) {
+				insertIdx = i
+			}
+		}
+		if insertIdx >= 0 {
+			return slices.Insert(conns, insertIdx+1, newGroup)
+		}
+	}
+	return append(conns, newGroup)
+}
 
 type ConnectionsStorage struct {
 	storage *localStorage
@@ -77,14 +125,17 @@ func (c *ConnectionsStorage) GetConnections() (ret types.Connections) {
 
 // GetConnectionsFlat get all store connections from local flat(exclude group level)
 func (c *ConnectionsStorage) GetConnectionsFlat() (ret types.Connections) {
-	conns := c.getConnections()
-	for _, conn := range conns {
-		if conn.Type == "group" {
-			ret = append(ret, conn.Connections...)
-		} else {
-			ret = append(ret, conn)
+	var flatten func(types.Connections)
+	flatten = func(conns types.Connections) {
+		for _, conn := range conns {
+			if conn.Type == "group" {
+				flatten(conn.Connections)
+			} else {
+				ret = append(ret, conn)
+			}
 		}
 	}
+	flatten(c.getConnections())
 	return
 }
 
@@ -140,6 +191,12 @@ func (c *ConnectionsStorage) CreateConnection(param types.ConnectionConfig) erro
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
+	if len(param.Group) > 0 {
+		if err := validateGroupPath(param.Group); err != nil {
+			return err
+		}
+	}
+
 	conn := c.GetConnection(param.Name)
 	if conn != nil {
 		return errors.New("duplicated connection name")
@@ -162,14 +219,18 @@ func (c *ConnectionsStorage) CreateConnection(param types.ConnectionConfig) erro
 	} else {
 		if len(param.Group) > 0 {
 			// no group matched, create new group
-			conns = append(conns, types.Connection{
+			newGroup := types.Connection{
+				ConnectionConfig: types.ConnectionConfig{
+					Name: param.Group,
+				},
 				Type: "group",
 				Connections: types.Connections{
 					types.Connection{
 						ConnectionConfig: param,
 					},
 				},
-			})
+			}
+			conns = insertGroupNearParent(conns, newGroup)
 		} else {
 			conns = append(conns, types.Connection{
 				ConnectionConfig: param,
@@ -185,35 +246,105 @@ func (c *ConnectionsStorage) UpdateConnection(name string, param types.Connectio
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
+	if len(param.Group) > 0 {
+		if err := validateGroupPath(param.Group); err != nil {
+			return err
+		}
+	}
+
 	conns := c.getConnections()
-	var updated bool
-	var retrieve func(types.Connections, string, types.ConnectionConfig) error
-	retrieve = func(conns types.Connections, name string, param types.ConnectionConfig) error {
-		for i, conn := range conns {
+	var found bool
+	var currentGroup string
+	var checkDup func(types.Connections, string) error
+	checkDup = func(list types.Connections, groupName string) error {
+		for _, conn := range list {
 			if conn.Type != "group" {
 				if name != param.Name && conn.Name == param.Name {
 					return errors.New("duplicated connection name")
-				} else if conn.Name == name && !updated {
-					conns[i] = types.Connection{
-						ConnectionConfig: param,
-					}
-					updated = true
+				}
+				if conn.Name == name && !found {
+					found = true
+					currentGroup = groupName
 				}
 			} else {
-				if err := retrieve(conn.Connections, name, param); err != nil {
+				if err := checkDup(conn.Connections, conn.Name); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
 	}
-
-	err := retrieve(conns, name, param)
-	if err != nil {
+	if err := checkDup(conns, ""); err != nil {
 		return err
 	}
-	if !updated {
+	if !found {
 		return errors.New("connection not found")
+	}
+
+	if param.Group == currentGroup {
+		// update in place to preserve ordering
+		var updateInPlace func(types.Connections) bool
+		updateInPlace = func(list types.Connections) bool {
+			for i, conn := range list {
+				if conn.Type != "group" {
+					if conn.Name == name {
+						list[i] = types.Connection{
+							ConnectionConfig: param,
+						}
+						return true
+					}
+				} else if updateInPlace(conn.Connections) {
+					return true
+				}
+			}
+			return false
+		}
+		updateInPlace(conns)
+		return c.saveConnections(conns)
+	}
+
+	// remove from old position and add to target group
+	var removeFrom func(*[]types.Connection) bool
+	removeFrom = func(list *[]types.Connection) bool {
+		for i := range *list {
+			if (*list)[i].Type != "group" {
+				if (*list)[i].Name == name {
+					*list = append((*list)[:i], (*list)[i+1:]...)
+					return true
+				}
+			} else if removeFrom(&(*list)[i].Connections) {
+				return true
+			}
+		}
+		return false
+	}
+	removeFrom((*[]types.Connection)(&conns))
+
+	newConn := types.Connection{
+		ConnectionConfig: param,
+	}
+	if len(param.Group) == 0 {
+		conns = append(conns, newConn)
+	} else {
+		var group *types.Connection
+		for i := range conns {
+			if conns[i].Type == "group" && conns[i].Name == param.Group {
+				group = &conns[i]
+				break
+			}
+		}
+		if group != nil {
+			group.Connections = append(group.Connections, newConn)
+		} else {
+			newGroup := types.Connection{
+				ConnectionConfig: types.ConnectionConfig{
+					Name: param.Group,
+				},
+				Type:        "group",
+				Connections: types.Connections{newConn},
+			}
+			conns = insertGroupNearParent(conns, newGroup)
+		}
 	}
 
 	return c.saveConnections(conns)
@@ -267,17 +398,29 @@ func (c *ConnectionsStorage) SaveSortedConnection(sortedConns types.Connections)
 		}
 		return types.Connection{}, false
 	}
-	var replaceConn func(connections types.Connections) types.Connections
-	replaceConn = func(cons types.Connections) types.Connections {
+	seenGroups := make(map[string]struct{})
+	var replaceConn func(connections types.Connections) (types.Connections, error)
+	replaceConn = func(cons types.Connections) (types.Connections, error) {
 		var newConns types.Connections
 		for _, conn := range cons {
 			if conn.Type == "group" {
+				if err := validateGroupPath(conn.Name); err != nil {
+					return nil, err
+				}
+				if _, exists := seenGroups[conn.Name]; exists {
+					return nil, errors.New("duplicated group name")
+				}
+				seenGroups[conn.Name] = struct{}{}
+				subConns, err := replaceConn(conn.Connections)
+				if err != nil {
+					return nil, err
+				}
 				newConns = append(newConns, types.Connection{
 					ConnectionConfig: types.ConnectionConfig{
 						Name: conn.Name,
 					},
 					Type:        "group",
-					Connections: replaceConn(conn.Connections),
+					Connections: subConns,
 				})
 			} else {
 				if foundConn, ok := takeConn(conn.Name); ok {
@@ -285,72 +428,127 @@ func (c *ConnectionsStorage) SaveSortedConnection(sortedConns types.Connections)
 				}
 			}
 		}
-		return newConns
+		return newConns, nil
 	}
-	conns = replaceConn(sortedConns)
-	return c.saveConnections(conns)
+	nextConns, err := replaceConn(sortedConns)
+	if err != nil {
+		return err
+	}
+	return c.saveConnections(nextConns)
 }
 
-// CreateGroup create a new group
+// CreateGroup create a new group (supports nested group path separated by GROUP_SEPARATOR)
 func (c *ConnectionsStorage) CreateGroup(name string) error {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
+	if err := validateGroupPath(name); err != nil {
+		return err
+	}
+
 	conns := c.getConnections()
 	for _, conn := range conns {
-		if conn.Type == "group" && conn.Name == name {
+		if conn.Type == "group" && isGroupOrDescendant(conn.Name, name) {
 			return errors.New("duplicated group name")
 		}
 	}
 
-	conns = append(conns, types.Connection{
+	newGroup := types.Connection{
 		ConnectionConfig: types.ConnectionConfig{
 			Name: name,
 		},
 		Type: "group",
-	})
+	}
+	conns = insertGroupNearParent(conns, newGroup)
 	return c.saveConnections(conns)
 }
 
-// RenameGroup rename group
+// RenameGroup rename group and cascade update all nested subgroups under it
 func (c *ConnectionsStorage) RenameGroup(name, newName string) error {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
-	groupIndex := -1
+	if err := validateGroupPath(newName); err != nil {
+		return err
+	}
+	if name == newName {
+		return nil
+	}
+	if isGroupOrDescendant(newName, name) {
+		return errors.New("cannot move group into its own subgroup")
+	}
+
 	conns := c.getConnections()
-	for i, conn := range conns {
-		if conn.Type == "group" {
-			if conn.Name == newName {
-				return errors.New("duplicated group name")
-			} else if conn.Name == name {
-				groupIndex = i
-			}
+	found := false
+	for _, conn := range conns {
+		if conn.Type != "group" {
+			continue
+		}
+		if isGroupOrDescendant(conn.Name, name) {
+			found = true
+		} else if isGroupOrDescendant(conn.Name, newName) {
+			return errors.New("duplicated group name")
 		}
 	}
 
-	if groupIndex == -1 {
+	if !found {
 		return errors.New("group not found")
 	}
 
-	conns[groupIndex].Name = newName
+	for i := range conns {
+		if conns[i].Type != "group" {
+			continue
+		}
+		if conns[i].Name == name {
+			conns[i].Name = newName
+		} else if strings.HasPrefix(conns[i].Name, name+consts.GROUP_SEPARATOR) {
+			conns[i].Name = newName + conns[i].Name[len(name):]
+		}
+	}
 	return c.saveConnections(conns)
 }
 
-// DeleteGroup remove specified group, include all connections under it
+// DeleteGroup remove specified group and all nested subgroups under it
 func (c *ConnectionsStorage) DeleteGroup(group string, includeConnection bool) error {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
 	conns := c.getConnections()
-	for i, conn := range conns {
-		if conn.Type == "group" && conn.Name == group {
-			conns = append(conns[:i], conns[i+1:]...)
+	var kept types.Connections
+	var preservedConns types.Connections
+	found := false
+
+	for _, conn := range conns {
+		if conn.Type == "group" && isGroupOrDescendant(conn.Name, group) {
+			found = true
 			if includeConnection {
-				conns = append(conns, conn.Connections...)
+				preservedConns = append(preservedConns, conn.Connections...)
 			}
-			return c.saveConnections(conns)
+			continue
+		}
+		kept = append(kept, conn)
+	}
+
+	if !found {
+		return errors.New("group not found")
+	}
+
+	if includeConnection && len(preservedConns) > 0 {
+		parent := parentGroupPath(group)
+		attached := false
+		if len(parent) > 0 {
+			for i := range kept {
+				if kept[i].Type == "group" && kept[i].Name == parent {
+					kept[i].Connections = append(kept[i].Connections, preservedConns...)
+					attached = true
+					break
+				}
+			}
+		}
+		if !attached {
+			kept = append(kept, preservedConns...)
 		}
 	}
-	return errors.New("group not found")
+
+	return c.saveConnections(kept)
 }

@@ -78,6 +78,7 @@
   "interface": {
     "new_conn": "Bağlantı Ekle",
     "new_group": "Grup Ekle",
+    "new_sub_group": "Alt Grup Ekle",
     "disconnect_all": "Tümünün Bağlantısını Kes",
     "status": "Durum",
     "filter": "Filtre",
@@ -179,7 +180,7 @@
     "opening_connection": "Bağlantı Açılıyor...",
     "interrupt_connection": "İptal",
     "remove_tip": "{type} \"{name}\" silinecek",
-    "remove_group_tip": "Grup \"{name}\" ve tüm bağlantıları silinecek",
+    "remove_group_tip": "Grup \"{name}\", alt grupları ve tüm bağlantıları silinecek",
     "rename_binary_key_fail": "İkili anahtarı yeniden adlandırma desteklenmiyor",
     "handle_succ": "Başarılı!",
     "handle_cancel": "İşlem iptal edildi.",
@@ -289,7 +290,10 @@
     "group": {
       "name": "Grup Adı",
       "rename": "Grubu Yeniden Adlandır",
-      "new": "Yeni Grup"
+      "new": "Yeni Grup",
+      "parent": "Üst Grup",
+      "root": "Yok (Üst Düzey)",
+      "duplicate_name": "Bu düzeyde aynı ada sahip bir grup zaten var"
     },
     "key": {
       "new": "Yeni Anahtar",

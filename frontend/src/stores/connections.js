@@ -17,6 +17,12 @@ import {
 } from 'wailsjs/go/services/connectionService.js'
 import { ConnectionType } from '@/consts/connection_type.js'
 import { KeyViewType } from '@/consts/key_view_type.js'
+import {
+    joinGroupPath,
+    makeGroupKey,
+    makeServerKey,
+    splitGroupPath,
+} from '@/utils/group_path.js'
 import useBrowserStore from 'stores/browser.js'
 import { i18nGlobal } from '@/utils/i18n.js'
 import { ClipboardGetText } from 'wailsjs/runtime/runtime.js'
@@ -26,10 +32,12 @@ const useConnectionStore = defineStore('connections', {
      * @typedef {Object} ConnectionItem
      * @property {string} key
      * @property {string} label display label
-     * @property {string} name database name
+     * @property {string} name database name or group segment name
+     * @property {string} [groupPath] full group path (for group nodes)
+     * @property {string} [group] parent group path (for server nodes)
      * @property {number} type
-     * @property {boolean} cluster is cluster node
-     * @property {ConnectionItem[]} children
+     * @property {boolean} [cluster] is cluster node
+     * @property {ConnectionItem[]} [children]
      */
 
     /**
@@ -43,6 +51,7 @@ const useConnectionStore = defineStore('connections', {
     /**
      * @typedef {Object} ConnectionState
      * @property {string[]} groups
+     * @property {Array<{key: string, label: string, children?: Array}>} groupTree
      * @property {ConnectionItem[]} connections
      * @property {Object.<string, ConnectionProfile>} serverProfile
      */
@@ -52,12 +61,41 @@ const useConnectionStore = defineStore('connections', {
      * @returns {ConnectionState}
      */
     state: () => ({
-        groups: [], // all group name set
+        groups: [], // all group path list
+        groupTree: [], // hierarchical group tree options for tree-select
         connections: [], // all connections
         serverProfile: {}, // all server profile in flat list
     }),
     getters: {},
     actions: {
+        /**
+         * Rebuild groups and groupTree metadata from current connections tree
+         */
+        syncGroupMeta() {
+            const groups = []
+            const buildGroupTree = (items) => {
+                const tree = []
+                for (const item of items || []) {
+                    if (item.type === ConnectionType.Group) {
+                        const groupPath = item.groupPath || item.label
+                        groups.push(groupPath)
+                        const subTree = buildGroupTree(item.children)
+                        const option = {
+                            key: groupPath,
+                            label: item.label,
+                        }
+                        if (subTree.length > 0) {
+                            option.children = subTree
+                        }
+                        tree.push(option)
+                    }
+                }
+                return tree
+            }
+            this.groupTree = buildGroupTree(this.connections)
+            this.groups = uniq(groups)
+        },
+
         /**
          * load all store connections struct from local profile
          * @param {boolean} [force]
@@ -67,20 +105,52 @@ const useConnectionStore = defineStore('connections', {
             if (!force && !isEmpty(this.connections)) {
                 return
             }
-            const conns = []
-            const groups = []
+            const rootItems = []
+            const groupMap = new Map()
             const profiles = {}
-            const { data = [{ groupName: '', connections: [], refreshInterval: 5 }] } = await ListConnection()
-            for (const conn of data) {
+
+            const ensureGroupEntry = (groupPath) => {
+                if (groupMap.has(groupPath)) {
+                    return groupMap.get(groupPath)
+                }
+                const segments = splitGroupPath(groupPath)
+                let currentPath = ''
+                let parentEntry = null
+                for (const seg of segments) {
+                    currentPath = joinGroupPath(currentPath, seg)
+                    if (!groupMap.has(currentPath)) {
+                        const node = {
+                            key: makeGroupKey(currentPath),
+                            label: seg,
+                            name: seg,
+                            groupPath: currentPath,
+                            type: ConnectionType.Group,
+                            children: [],
+                        }
+                        const entry = { node, groupChildren: [], serverChildren: [] }
+                        groupMap.set(currentPath, entry)
+                        if (parentEntry == null) {
+                            rootItems.push(node)
+                        } else {
+                            parentEntry.groupChildren.push(node)
+                        }
+                    }
+                    parentEntry = groupMap.get(currentPath)
+                }
+                return parentEntry
+            }
+
+            const { data = [] } = await ListConnection()
+            for (const conn of data || []) {
                 if (conn.type !== 'group') {
-                    // top level
-                    conns.push({
-                        key: '/' + conn.name,
+                    // top level server
+                    rootItems.push({
+                        key: makeServerKey('', conn.name),
                         label: conn.name,
                         name: conn.name,
+                        group: '',
                         type: ConnectionType.Server,
                         cluster: get(conn, 'cluster.enable', false),
-                        // isLeaf: false,
                     })
                     profiles[conn.name] = {
                         defaultFilter: conn.defaultFilter,
@@ -89,19 +159,20 @@ const useConnectionStore = defineStore('connections', {
                         refreshInterval: conn.refreshInterval,
                     }
                 } else {
-                    // custom group
-                    groups.push(conn.name)
+                    // custom group (flat storage path separated by GROUP_SEPARATOR)
+                    const entry = ensureGroupEntry(conn.name)
+                    if (entry == null) {
+                        continue
+                    }
                     const subConns = get(conn, 'connections', [])
-                    const children = []
                     for (const item of subConns) {
-                        const value = conn.name + '/' + item.name
-                        children.push({
-                            key: value,
+                        entry.serverChildren.push({
+                            key: makeServerKey(conn.name, item.name),
                             label: item.name,
                             name: item.name,
+                            group: conn.name,
                             type: ConnectionType.Server,
                             cluster: get(item, 'cluster.enable', false),
-                            // isLeaf: false,
                         })
                         profiles[item.name] = {
                             defaultFilter: item.defaultFilter,
@@ -110,17 +181,16 @@ const useConnectionStore = defineStore('connections', {
                             refreshInterval: item.refreshInterval,
                         }
                     }
-                    conns.push({
-                        key: conn.name + '/',
-                        label: conn.name,
-                        type: ConnectionType.Group,
-                        children,
-                    })
                 }
             }
-            this.connections = conns
+
+            for (const entry of groupMap.values()) {
+                entry.node.children = [...entry.groupChildren, ...entry.serverChildren]
+            }
+
+            this.connections = rootItems
             this.serverProfile = profiles
-            this.groups = uniq(groups)
+            this.syncGroupMeta()
         },
 
         /**
@@ -229,25 +299,49 @@ const useConnectionStore = defineStore('connections', {
         },
 
         /**
-         * get database server by name
+         * find any tree node (group or server) by key recursively
+         * @param {string} key
+         * @returns {ConnectionItem|null}
+         */
+        findNodeByKey(key) {
+            const walk = (nodes) => {
+                for (const node of nodes || []) {
+                    if (node.key === key) {
+                        return node
+                    }
+                    if (node.type === ConnectionType.Group && !isEmpty(node.children)) {
+                        const found = walk(node.children)
+                        if (found != null) {
+                            return found
+                        }
+                    }
+                }
+                return null
+            }
+            return walk(this.connections)
+        },
+
+        /**
+         * get database server by name or key
          * @param name
          * @returns {ConnectionItem|null}
          */
         getConnection(name) {
-            const conns = this.connections
-            for (let i = 0; i < conns.length; i++) {
-                if (conns[i].type === ConnectionType.Server && conns[i].key === name) {
-                    return conns[i]
-                } else if (conns[i].type === ConnectionType.Group) {
-                    const children = conns[i].children
-                    for (let j = 0; j < children.length; j++) {
-                        if (children[j].type === ConnectionType.Server && conns[i].key === name) {
-                            return children[j]
+            const walk = (nodes) => {
+                for (const node of nodes || []) {
+                    if (node.type === ConnectionType.Server && (node.key === name || node.name === name)) {
+                        return node
+                    }
+                    if (node.type === ConnectionType.Group && !isEmpty(node.children)) {
+                        const found = walk(node.children)
+                        if (found != null) {
+                            return found
                         }
                     }
                 }
+                return null
             }
-            return null
+            return walk(this.connections)
         },
 
         /**
@@ -268,30 +362,50 @@ const useConnectionStore = defineStore('connections', {
         },
 
         /**
-         * save connection after sort
-         * @returns {Promise<void>}
+         * save connection after sort (flatten nested tree back into 1-level flat groups for YAML storage)
+         * @returns {Promise<boolean>}
          */
         async saveConnectionSorted() {
-            const mapToList = (conns) => {
-                const list = []
-                for (const conn of conns) {
-                    if (conn.type === ConnectionType.Group) {
-                        const children = mapToList(conn.children)
-                        list.push({
-                            name: conn.label,
-                            type: 'group',
-                            connections: children,
-                        })
-                    } else if (conn.type === ConnectionType.Server) {
-                        list.push({
-                            name: conn.name,
-                        })
+            const list = []
+            const emitGroup = (groupNode, parentPath = '') => {
+                const groupPath = joinGroupPath(parentPath, groupNode.label)
+                const directServers = []
+                const subGroups = []
+                for (const child of groupNode.children || []) {
+                    if (child.type === ConnectionType.Group) {
+                        subGroups.push(child)
+                    } else if (child.type === ConnectionType.Server) {
+                        directServers.push({ name: child.name })
                     }
                 }
-                return list
+                list.push({
+                    name: groupPath,
+                    type: 'group',
+                    connections: directServers,
+                })
+                for (const sub of subGroups) {
+                    emitGroup(sub, groupPath)
+                }
             }
-            const s = mapToList(this.connections)
-            SaveSortedConnection(s)
+            for (const conn of this.connections) {
+                if (conn.type === ConnectionType.Group) {
+                    emitGroup(conn, '')
+                } else if (conn.type === ConnectionType.Server) {
+                    list.push({
+                        name: conn.name,
+                    })
+                }
+            }
+            const { success, msg } = await SaveSortedConnection(list)
+            if (!success) {
+                if (!isEmpty(msg)) {
+                    $message.error(msg)
+                }
+                await this.initConnections(true)
+                return false
+            }
+            this.syncGroupMeta()
+            return true
         },
 
         /**
@@ -344,12 +458,45 @@ const useConnectionStore = defineStore('connections', {
         },
 
         /**
-         * delete group by name
+         * collect all server names recursively under a group path
+         * @param {string} groupPath
+         * @returns {string[]}
+         */
+        collectServersInGroup(groupPath) {
+            const groupNode = this.findNodeByKey(makeGroupKey(groupPath))
+            if (groupNode == null) {
+                return []
+            }
+            const servers = []
+            const walk = (nodes) => {
+                for (const node of nodes || []) {
+                    if (node.type === ConnectionType.Server) {
+                        servers.push(node.name)
+                    } else if (node.type === ConnectionType.Group) {
+                        walk(node.children)
+                    }
+                }
+            }
+            walk(groupNode.children)
+            return servers
+        },
+
+        /**
+         * delete group by path (and all nested subgroups under it)
          * @param {string} name
          * @param {boolean} [includeConn]
          * @returns {Promise<{success: boolean, [msg]: string}>}
          */
         async deleteGroup(name, includeConn) {
+            if (includeConn !== true) {
+                const browser = useBrowserStore()
+                const servers = this.collectServersInGroup(name)
+                for (const serverName of servers) {
+                    if (browser.isConnected(serverName)) {
+                        await browser.closeConnection(serverName)
+                    }
+                }
+            }
             const { success, msg } = await DeleteGroup(name, includeConn === true)
             if (!success) {
                 return { success: false, msg }

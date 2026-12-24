@@ -54,17 +54,13 @@ const closingConnection = computed(() => {
     return browserStore.isConnected(editName.value)
 })
 
-const groupOptions = computed(() => {
-    const options = map(connectionStore.groups, (group) => ({
-        label: group,
-        value: group,
-    }))
-    options.splice(0, 0, {
-        label: 'dialogue.connection.no_group',
-        value: '',
-    })
-    return options
-})
+const groupTreeOptions = computed(() => [
+    {
+        key: '',
+        label: i18n.t('dialogue.connection.no_group'),
+    },
+    ...connectionStore.groupTree,
+])
 
 const dbFilterList = ref([])
 const onUpdateDBFilterType = (t) => {
@@ -300,8 +296,8 @@ const onClose = () => {
 }
 
 const onNewGroup = () => {
-    dialogStore.openNewGroupDialog((newGroupName) => {
-        generalForm.value.group = newGroupName
+    dialogStore.openNewGroupDialog(generalForm.value?.group || '', (newGroupPath) => {
+        generalForm.value.group = newGroupPath
     })
 }
 
@@ -377,16 +373,18 @@ const pasteFromClipboard = async () => {
                                     :placeholder="$t('dialogue.connection.name_tip')" />
                             </n-form-item-gi>
                             <n-form-item-gi
-                                v-if="!isEditMode"
                                 :label="$t('dialogue.connection.group')"
                                 :span="24"
                                 required>
                                 <div class="connection-group-selector">
-                                    <n-select
+                                    <n-tree-select
                                         v-model:value="generalForm.group"
+                                        :options="groupTreeOptions"
                                         class="connection-group-select"
-                                        :options="groupOptions"
-                                        :render-label="({ label, value }) => (value === '' ? $t(label) : label)" />
+                                        default-expand-all
+                                        filterable
+                                        key-field="key"
+                                        label-field="label" />
                                     <div class="connection-group-action">
                                         <icon-button
                                             :icon="AddGroup"

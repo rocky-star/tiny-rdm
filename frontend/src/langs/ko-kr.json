@@ -78,6 +78,7 @@
   "interface": {
     "new_conn": "새 연결 추가",
     "new_group": "새 그룹 추가",
+    "new_sub_group": "하위 그룹 추가",
     "disconnect_all": "모든 연결 끊기",
     "status": "상태",
     "filter": "필터",
@@ -169,7 +170,7 @@
     "browser": "데이터 브라우저",
     "log": "로그",
     "wechat_official": "공식 계정",
-    "follow_x": "팔로우 \uD835\uDD4F",
+    "follow_x": "팔로우 𝕏",
     "github": "Github",
     "logout": "로그아웃"
   },
@@ -179,7 +180,7 @@
     "opening_connection": "연결 중...",
     "interrupt_connection": "취소",
     "remove_tip": "{type} \"{name}\"가 삭제됩니다",
-    "remove_group_tip": "그룹 \"{name}\"과 그 안의 모든 연결이 삭제됩니다",
+    "remove_group_tip": "그룹 \"{name}\"과 그 안의 모든 하위 그룹 및 연결이 삭제됩니다",
     "rename_binary_key_fail": "바이너리 키 이름 변경은 지원되지 않습니다",
     "handle_succ": "성공!",
     "handle_cancel": "작업이 취소되었습니다.",
@@ -289,7 +290,10 @@
     "group": {
       "name": "그룹 이름",
       "rename": "그룹 이름 변경",
-      "new": "새 그룹"
+      "new": "새 그룹",
+      "parent": "상위 그룹",
+      "root": "없음 (최상위)",
+      "duplicate_name": "같은 수준에 동일한 이름의 그룹이 이미 있습니다"
     },
     "key": {
       "new": "새 키",

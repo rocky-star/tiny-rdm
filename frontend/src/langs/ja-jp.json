@@ -78,6 +78,7 @@
   "interface": {
     "new_conn": "新しい接続を追加",
     "new_group": "新しいグループを追加",
+    "new_sub_group": "サブグループを追加",
     "disconnect_all": "すべての接続を切断",
     "status": "ステータス",
     "filter": "フィルター",
@@ -169,7 +170,7 @@
     "browser": "データ ブラウザ",
     "log": "ログ",
     "wechat_official": "Wechat 公式アカウント",
-    "follow_x": "私の \uD835\uDD4F をフォローする",
+    "follow_x": "私の 𝕏 をフォローする",
     "github": "Github",
     "logout": "ログアウト"
   },
@@ -179,7 +180,7 @@
     "opening_connection": "接続を開いています...",
     "interrupt_connection": "キャンセル",
     "remove_tip": "{type} \"{name}\" が削除されます",
-    "remove_group_tip": "グループ \"{name}\" とそのすべての接続が削除されます",
+    "remove_group_tip": "グループ \"{name}\" とそのすべてのサブグループおよび接続が削除されます",
     "rename_binary_key_fail": "バイナリキーの名前は変更できません",
     "handle_succ": "成功しました！",
     "handle_cancel": "操作がキャンセルされました。",
@@ -289,7 +290,10 @@
     "group": {
       "name": "グループ名",
       "rename": "グループ名を変更",
-      "new": "新しいグループ"
+      "new": "新しいグループ",
+      "parent": "親グループ",
+      "root": "なし（最上位）",
+      "duplicate_name": "同じ階層に同名のグループが既に存在します"
     },
     "key": {
       "new": "新しいキー",

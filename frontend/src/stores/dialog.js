@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import useConnectionStore from './connections.js'
+import { getParentGroupPath } from '@/utils/group_path.js'
 
 /**
  * connection dialog type
@@ -20,6 +21,7 @@ const useDialogStore = defineStore('dialog', {
         groupDialogVisible: false,
         newGroupCallback: null,
         editGroup: '',
+        parentGroup: '',
 
         /**
          * @property {string} prefix
@@ -108,8 +110,15 @@ const useDialogStore = defineStore('dialog', {
         aboutDialogVisible: false,
     }),
     actions: {
-        openNewDialog() {
-            this.connParam = null
+        openNewDialog(group = '') {
+            if (typeof group === 'string' && group.length > 0) {
+                const connStore = useConnectionStore()
+                const param = connStore.newDefaultConnection()
+                param.group = group
+                this.connParam = param
+            } else {
+                this.connParam = null
+            }
             this.connType = ConnDialogType.NEW
             this.connDialogVisible = true
         },
@@ -154,13 +163,20 @@ const useDialogStore = defineStore('dialog', {
             this.connDialogVisible = true
         },
 
-        openNewGroupDialog(callback = null) {
+        openNewGroupDialog(parentOrCallback = '', callback = null) {
             this.editGroup = ''
+            if (typeof parentOrCallback === 'function') {
+                this.parentGroup = ''
+                this.newGroupCallback = parentOrCallback
+            } else {
+                this.parentGroup = typeof parentOrCallback === 'string' ? parentOrCallback : ''
+                this.newGroupCallback = typeof callback === 'function' ? callback : null
+            }
             this.groupDialogVisible = true
-            this.newGroupCallback = callback;
         },
         closeNewGroupDialog() {
             this.groupDialogVisible = false
+            this.newGroupCallback = null
         },
 
         /**
@@ -183,10 +199,12 @@ const useDialogStore = defineStore('dialog', {
 
         /**
          *
-         * @param {string} name
+         * @param {string} name full group path
          */
         openRenameGroupDialog(name) {
             this.editGroup = name
+            this.parentGroup = getParentGroupPath(name)
+            this.newGroupCallback = null
             this.groupDialogVisible = true
         },
         closeRenameGroupDialog() {

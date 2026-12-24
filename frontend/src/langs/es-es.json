@@ -78,6 +78,7 @@
   "interface": {
     "new_conn": "Agregar conexión",
     "new_group": "Agregar grupo",
+    "new_sub_group": "Agregar subgrupo",
     "disconnect_all": "Desconectar todo",
     "status": "Estado",
     "filter": "Filtrar",
@@ -169,7 +170,7 @@
     "browser": "Explorador de datos",
     "log": "Registro",
     "wechat_official": "Cuenta oficial de WeChat",
-    "follow_x": "Seguir \uD835\uDD4F",
+    "follow_x": "Seguir 𝕏",
     "github": "Github",
     "logout": "Cerrar sesión"
   },
@@ -179,7 +180,7 @@
     "opening_connection": "Abriendo conexión...",
     "interrupt_connection": "Cancelar",
     "remove_tip": "{type} \"{name}\" será eliminado",
-    "remove_group_tip": "El grupo \"{name}\" y todas sus conexiones serán eliminados",
+    "remove_group_tip": "El grupo \"{name}\", sus subgrupos y todas sus conexiones serán eliminados",
     "rename_binary_key_fail": "No se admite renombrar claves binarias",
     "handle_succ": "¡Éxito!",
     "handle_cancel": "Operación cancelada.",
@@ -289,7 +290,10 @@
     "group": {
       "name": "Nombre del grupo",
       "rename": "Renombrar grupo",
-      "new": "Nuevo grupo"
+      "new": "Nuevo grupo",
+      "parent": "Grupo principal",
+      "root": "Ninguno (nivel raíz)",
+      "duplicate_name": "Ya existe un grupo con el mismo nombre en este nivel"
     },
     "key": {
       "new": "Nueva clave",

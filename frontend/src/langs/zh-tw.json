@@ -78,6 +78,7 @@
   "interface": {
     "new_conn": "新增連線",
     "new_group": "新增群組",
+    "new_sub_group": "新增子群組",
     "disconnect_all": "斷開所有連線",
     "status": "狀態",
     "filter": "篩選",
@@ -169,7 +170,7 @@
     "browser": "資料瀏覽器",
     "log": "日誌",
     "wechat_official": "微信公眾號",
-    "follow_x": "關注我的\uD835\uDD4F",
+    "follow_x": "關注我的𝕏",
     "github": "Github",
     "logout": "登出"
   },
@@ -179,7 +180,7 @@
     "opening_connection": "正在開啟連線...",
     "interrupt_connection": "中斷連線",
     "remove_tip": "{type} \"{name}\"將會被刪除",
-    "remove_group_tip": "群組 \"{name}\"及其所有連線將會被刪除",
+    "remove_group_tip": "群組 \"{name}\" 及其所有子群組和連線將會被刪除",
     "rename_binary_key_fail": "不支援重新命名二進位鍵名",
     "handle_succ": "操作成功",
     "handle_cancel": "操作已取消",
@@ -289,7 +290,10 @@
     "group": {
       "name": "群組名稱",
       "rename": "重新命名群組",
-      "new": "新增群組"
+      "new": "新增群組",
+      "parent": "父群組",
+      "root": "無（頂層群組）",
+      "duplicate_name": "同層級已存在同名群組"
     },
     "key": {
       "new": "新增鍵",

@@ -7,7 +7,15 @@ import { ConnectionType } from '@/consts/connection_type.js'
 import Folder from '@/components/icons/Folder.vue'
 import Server from '@/components/icons/Server.vue'
 import Cluster from '@/components/icons/Cluster.vue'
-import { debounce, get, includes, indexOf, isEmpty, split } from 'lodash'
+import AddGroup from '@/components/icons/AddGroup.vue'
+import AddLink from '@/components/icons/AddLink.vue'
+import { debounce, get, includes, indexOf, isEmpty } from 'lodash'
+import {
+    formatGroupDisplayPath,
+    joinGroupPath,
+    makeGroupKey,
+    makeServerKey,
+} from '@/utils/group_path.js'
 import Config from '@/components/icons/Config.vue'
 import Delete from '@/components/icons/Delete.vue'
 import Unlink from '@/components/icons/Unlink.vue'
@@ -50,7 +58,21 @@ const contextMenuParam = reactive({
 })
 
 const menuOptions = {
-    [ConnectionType.Group]: ({ opened }) => [
+    [ConnectionType.Group]: () => [
+        {
+            key: 'group_new_conn',
+            label: 'interface.new_conn',
+            icon: AddLink,
+        },
+        {
+            key: 'group_new_sub',
+            label: 'interface.new_sub_group',
+            icon: AddGroup,
+        },
+        {
+            type: 'divider',
+            key: 'd_group',
+        },
         {
             key: 'group_rename',
             label: 'interface.rename_conn_group',
@@ -206,19 +228,19 @@ const renderPrefix = ({ option }) => {
     }
 }
 
-const getServerMenu = (connected) => {
+const getServerMenu = (connected, option) => {
     const btns = []
     if (connected) {
         btns.push(
             h(IconButton, {
                 tTooltip: 'interface.disconnect',
                 icon: Unlink,
-                onClick: () => handleSelectContextMenu('server_close'),
+                onClick: () => handleMenuAction('server_close', option),
             }),
             h(IconButton, {
                 tTooltip: 'interface.edit_conn',
                 icon: Config,
-                onClick: () => handleSelectContextMenu('server_edit'),
+                onClick: () => handleMenuAction('server_edit', option),
             }),
         )
     } else {
@@ -226,34 +248,39 @@ const getServerMenu = (connected) => {
             h(IconButton, {
                 tTooltip: 'interface.open_connection',
                 icon: Connect,
-                onClick: () => handleSelectContextMenu('server_open'),
+                onClick: () => handleMenuAction('server_open', option),
             }),
             h(IconButton, {
                 tTooltip: 'interface.edit_conn',
                 icon: Config,
-                onClick: () => handleSelectContextMenu('server_edit'),
+                onClick: () => handleMenuAction('server_edit', option),
             }),
             h(IconButton, {
                 tTooltip: 'interface.remove_conn',
                 icon: Delete,
-                onClick: () => handleSelectContextMenu('server_remove'),
+                onClick: () => handleMenuAction('server_remove', option),
             }),
         )
     }
     return btns
 }
 
-const getGroupMenu = () => {
+const getGroupMenu = (option) => {
     return [
+        h(IconButton, {
+            tTooltip: 'interface.new_sub_group',
+            icon: AddGroup,
+            onClick: () => handleMenuAction('group_new_sub', option),
+        }),
         h(IconButton, {
             tTooltip: 'interface.rename_conn_group',
             icon: Config,
-            onClick: () => handleSelectContextMenu('group_rename'),
+            onClick: () => handleMenuAction('group_rename', option),
         }),
         h(IconButton, {
             tTooltip: 'interface.remove_conn_group',
             icon: Delete,
-            onClick: () => handleSelectContextMenu('group_delete'),
+            onClick: () => handleMenuAction('group_delete', option),
         }),
     ]
 }
@@ -263,9 +290,9 @@ const renderSuffix = ({ option }) => {
         switch (option.type) {
             case ConnectionType.Server:
                 const connected = browserStore.isConnected(option.name)
-                return renderIconMenu(getServerMenu(connected))
+                return renderIconMenu(getServerMenu(connected, option))
             case ConnectionType.Group:
-                return renderIconMenu(getGroupMenu())
+                return renderIconMenu(getGroupMenu(option))
         }
     }
     return null
@@ -319,9 +346,9 @@ const removeConnection = (name) => {
     )
 }
 
-const removeGroup = async (name) => {
-    $dialog.warning(i18n.t('dialogue.remove_group_tip', { name }), async () => {
-        connectionStore.deleteGroup(name).then(({ success, msg }) => {
+const removeGroup = async (groupPath) => {
+    $dialog.warning(i18n.t('dialogue.remove_group_tip', { name: formatGroupDisplayPath(groupPath) }), async () => {
+        connectionStore.deleteGroup(groupPath).then(({ success, msg }) => {
             if (!success) {
                 $message.error(msg)
             }
@@ -367,52 +394,77 @@ const nodeProps = ({ option }) => {
     }
 }
 
-const handleSelectContextMenu = (key) => {
+const handleMenuAction = (key, targetNode = null) => {
     contextMenuParam.show = false
-    const selectedKey = get(selectedKeys.value, 0)
-    if (selectedKey == null) {
+    const node = targetNode || connectionStore.findNodeByKey(get(selectedKeys.value, 0))
+    if (node == null) {
         return
     }
-    const [group, name] = split(selectedKey, '/')
-    if (isEmpty(group) && isEmpty(name)) {
-        return
-    }
+    const name = node.type === ConnectionType.Server ? node.name : ''
+    const groupPath = node.type === ConnectionType.Group ? node.groupPath : ''
     switch (key) {
         case 'server_open':
-            openConnection(name).then(() => {})
+            if (!isEmpty(name)) {
+                openConnection(name).then(() => {})
+            }
             break
         case 'server_edit':
-            // ask for close relevant connections before edit
-            if (browserStore.isConnected(name)) {
-                $dialog.warning(i18n.t('dialogue.edit_close_confirm'), () => {
-                    browserStore.closeConnection(name)
+            if (!isEmpty(name)) {
+                // ask for close relevant connections before edit
+                if (browserStore.isConnected(name)) {
+                    $dialog.warning(i18n.t('dialogue.edit_close_confirm'), () => {
+                        browserStore.closeConnection(name)
+                        dialogStore.openEditDialog(name)
+                    })
+                } else {
                     dialogStore.openEditDialog(name)
-                })
-            } else {
-                dialogStore.openEditDialog(name)
+                }
             }
             break
         case 'server_dup':
-            dialogStore.openDuplicateDialog(name)
+            if (!isEmpty(name)) {
+                dialogStore.openDuplicateDialog(name)
+            }
             break
         case 'server_remove':
-            removeConnection(name)
+            if (!isEmpty(name)) {
+                removeConnection(name)
+            }
             break
         case 'server_close':
-            browserStore.closeConnection(name).then((closed) => {
-                if (closed) {
-                    $message.success(i18n.t('dialogue.handle_succ'))
+            if (!isEmpty(name)) {
+                browserStore.closeConnection(name).then((closed) => {
+                    if (closed) {
+                        $message.success(i18n.t('dialogue.handle_succ'))
+                    }
+                })
+            }
+            break
+        case 'group_new_conn':
+            if (!isEmpty(groupPath)) {
+                if (!includes(expandedKeys.value, node.key)) {
+                    expandedKeys.value = [...expandedKeys.value, node.key]
                 }
-            })
+                dialogStore.openNewDialog(groupPath)
+            }
+            break
+        case 'group_new_sub':
+            if (!isEmpty(groupPath)) {
+                dialogStore.openNewGroupDialog(groupPath, () => {
+                    if (!includes(expandedKeys.value, node.key)) {
+                        expandedKeys.value = [...expandedKeys.value, node.key]
+                    }
+                })
+            }
             break
         case 'group_rename':
-            if (!isEmpty(group)) {
-                dialogStore.openRenameGroupDialog(group)
+            if (!isEmpty(groupPath)) {
+                dialogStore.openRenameGroupDialog(groupPath)
             }
             break
         case 'group_delete':
-            if (!isEmpty(group)) {
-                removeGroup(group)
+            if (!isEmpty(groupPath)) {
+                removeGroup(groupPath)
             }
             break
         default:
@@ -420,25 +472,39 @@ const handleSelectContextMenu = (key) => {
     }
 }
 
-const findSiblingsAndIndex = (node, nodes) => {
+const handleSelectContextMenu = (key) => {
+    handleMenuAction(key, contextMenuParam.currentNode)
+}
+
+const findNodePosition = (targetKey, nodes, parent = null) => {
     if (!nodes) {
-        return [null, null]
+        return { parent: null, siblings: null, index: null }
     }
     for (let i = 0; i < nodes.length; ++i) {
         const siblingNode = nodes[i]
-        if (siblingNode.key === node.key) {
-            return [nodes, i]
+        if (siblingNode.key === targetKey) {
+            return { parent, siblings: nodes, index: i }
         }
-        const [siblings, index] = findSiblingsAndIndex(node, siblingNode.children)
-        if (siblings && index !== null) {
-            return [siblings, index]
+        if (siblingNode.children) {
+            const res = findNodePosition(targetKey, siblingNode.children, siblingNode)
+            if (res.siblings && res.index !== null) {
+                return res
+            }
         }
     }
-    return [null, null]
+    return { parent: null, siblings: null, index: null }
 }
 
-const isRootNode = (node) => {
-    return connectionStore.connections.some((item) => item.key === node.key)
+const isDescendant = (parentNode, targetKey) => {
+    if (!parentNode || parentNode.type !== ConnectionType.Group || !parentNode.children) {
+        return false
+    }
+    for (const child of parentNode.children) {
+        if (child.key === targetKey || isDescendant(child, targetKey)) {
+            return true
+        }
+    }
+    return false
 }
 
 // WebKitGTK (GTK3) drops DnD targets when dataTransfer is empty, so populate text/plain on dragstart
@@ -449,40 +515,104 @@ const handleDragStart = ({ event, node }) => {
     }
 }
 
-// delay save until drop stopped after 2 seconds
+// delay save until drop stopped after 1.5 seconds
 const saveSort = debounce(connectionStore.saveConnectionSorted, 1500, { trailing: true })
 const handleDrop = ({ node, dragNode, dropPosition }) => {
-    const [dragNodeSiblings, dragNodeIndex] = findSiblingsAndIndex(dragNode, connectionStore.connections)
-    if (dragNodeSiblings === null || dragNodeIndex === null) {
+    if (!node || !dragNode || node.key === dragNode.key) {
         return
     }
-    if (node.type === ConnectionType.Group && dragNode.type === ConnectionType.Group) {
+    if (dropPosition === 'inside' && node.type !== ConnectionType.Group) {
         return
     }
-    if (dragNode.type === ConnectionType.Group && !isRootNode(node)) {
+    if (dragNode.type === ConnectionType.Group && isDescendant(dragNode, node.key)) {
         return
     }
-    dragNodeSiblings.splice(dragNodeIndex, 1)
+
+    const dragPos = findNodePosition(dragNode.key, connectionStore.connections)
+    if (dragPos.siblings === null || dragPos.index === null) {
+        return
+    }
+
+    let targetParent = null
+    let targetSiblings = null
+    if (dropPosition === 'inside') {
+        targetParent = node
+        targetSiblings = node.children || []
+    } else {
+        const targetPos = findNodePosition(node.key, connectionStore.connections)
+        if (targetPos.siblings === null || targetPos.index === null) {
+            return
+        }
+        targetParent = targetPos.parent
+        targetSiblings = targetPos.siblings
+    }
+
+    const targetParentPath = targetParent ? targetParent.groupPath : ''
+
+    // prevent duplicate sibling group names in target parent
+    if (dragNode.type === ConnectionType.Group) {
+        const hasDuplicate = targetSiblings.some(
+            (item) =>
+                item.type === ConnectionType.Group &&
+                item.key !== dragNode.key &&
+                item.label === dragNode.label,
+        )
+        if (hasDuplicate) {
+            $message.error(i18n.t('dialogue.group.duplicate_name'))
+            return
+        }
+    }
+
+    dragPos.siblings.splice(dragPos.index, 1)
     if (dropPosition === 'inside') {
         if (node.children) {
             node.children.unshift(dragNode)
         } else {
             node.children = [dragNode]
         }
-    } else if (dropPosition === 'before') {
-        const [nodeSiblings, nodeIndex] = findSiblingsAndIndex(node, connectionStore.connections)
-        if (nodeSiblings === null || nodeIndex === null) {
+    } else {
+        const targetPos = findNodePosition(node.key, connectionStore.connections)
+        if (targetPos.siblings === null || targetPos.index === null) {
             return
         }
-        nodeSiblings.splice(nodeIndex, 0, dragNode)
-    } else if (dropPosition === 'after') {
-        const [nodeSiblings, nodeIndex] = findSiblingsAndIndex(node, connectionStore.connections)
-        if (nodeSiblings === null || nodeIndex === null) {
-            return
-        }
-        nodeSiblings.splice(nodeIndex + 1, 0, dragNode)
+        const insertIndex = dropPosition === 'before' ? targetPos.index : targetPos.index + 1
+        targetPos.siblings.splice(insertIndex, 0, dragNode)
     }
+
+    // refresh keys and group paths for moved node and its subtree
+    const keyMap = new Map()
+    const refreshSubtreeKeys = (item, parentPath) => {
+        const oldKey = item.key
+        if (item.type === ConnectionType.Group) {
+            const newPath = joinGroupPath(parentPath, item.label)
+            item.groupPath = newPath
+            item.key = makeGroupKey(newPath)
+            if (oldKey !== item.key) {
+                keyMap.set(oldKey, item.key)
+            }
+            for (const child of item.children || []) {
+                refreshSubtreeKeys(child, newPath)
+            }
+        } else if (item.type === ConnectionType.Server) {
+            item.group = parentPath
+            item.key = makeServerKey(parentPath, item.name)
+            if (oldKey !== item.key) {
+                keyMap.set(oldKey, item.key)
+            }
+        }
+    }
+    refreshSubtreeKeys(dragNode, targetParentPath)
+
+    if (keyMap.size > 0) {
+        expandedKeys.value = expandedKeys.value.map((k) => keyMap.get(k) || k)
+        selectedKeys.value = selectedKeys.value.map((k) => keyMap.get(k) || k)
+    }
+    if (dropPosition === 'inside' && !includes(expandedKeys.value, node.key)) {
+        expandedKeys.value = [...expandedKeys.value, node.key]
+    }
+
     connectionStore.connections = Array.from(connectionStore.connections)
+    connectionStore.syncGroupMeta()
     saveSort()
 }
 
