@@ -441,6 +441,14 @@ const isRootNode = (node) => {
     return connectionStore.connections.some((item) => item.key === node.key)
 }
 
+// WebKitGTK (GTK3) drops DnD targets when dataTransfer is empty, so populate text/plain on dragstart
+const handleDragStart = ({ event, node }) => {
+    if (event?.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('text/plain', String(node?.key || 'connection'))
+    }
+}
+
 // delay save until drop stopped after 2 seconds
 const saveSort = debounce(connectionStore.saveConnectionSorted, 1500, { trailing: true })
 const handleDrop = ({ node, dragNode, dropPosition }) => {
@@ -504,6 +512,7 @@ const onCancelOpen = () => {
             :selected-keys="selectedKeys"
             class="fill-height"
             virtual-scroll
+            @dragstart="handleDragStart"
             @drop="handleDrop"
             @update:selected-keys="onUpdateSelectedKeys"
             @update:expanded-keys="onUpdateExpandedKeys">
