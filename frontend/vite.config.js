@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
 import Icons from 'unplugin-icons/vite'
@@ -5,7 +6,7 @@ import { NaiveUiResolver } from 'unplugin-vue-components/resolvers'
 import Components from 'unplugin-vue-components/vite'
 import { defineConfig } from 'vite'
 
-const rootPath = new URL('.', import.meta.url).pathname
+const rootPath = fileURLToPath(new URL('.', import.meta.url))
 const isWeb = process.env.VITE_WEB === 'true'
 
 // https://vitejs.dev/config/
