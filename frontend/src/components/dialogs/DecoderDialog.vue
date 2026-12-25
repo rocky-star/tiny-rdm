@@ -11,6 +11,7 @@ import { cloneDeep, get, isEmpty, trim } from 'lodash'
 import usePreferencesStore from 'stores/preferences.js'
 import { joinCommand } from '@/utils/decoder_cmd.js'
 import Help from '@/components/icons/Help.vue'
+import ContentImageViewer from '@/components/content_value/ContentImageViewer.vue'
 import { ClipboardSetText } from 'wailsjs/runtime/runtime.js'
 
 const i18n = useI18n()
@@ -427,6 +428,9 @@ const onClose = () => {}
                                     <n-tag :type="testResult.decode?.ok ? 'success' : 'error'" size="small">
                                         Decode: {{ testResult.decode?.ok ? 'OK' : 'FAIL' }}
                                     </n-tag>
+                                    <n-tag v-if="testResult.decode?.mimeType" size="small" type="info">
+                                        MIME: {{ testResult.decode.mimeType }}
+                                    </n-tag>
                                     <span class="test-meta">
                                         {{ $t('dialogue.decoder.test_exit_code') }}: {{ testResult.decode?.exitCode }} ·
                                         {{ testResult.decode?.durationMs }} ms
@@ -446,7 +450,14 @@ const onClose = () => {}
                                     </n-space>
                                     <pre class="test-pre">{{ testResult.decode.outputBase64 || '(empty)' }}</pre>
                                 </div>
-                                <div v-if="testResult.decode?.ok && testResult.decode?.outputText" class="test-field">
+                                <div v-if="testResult.decode?.ok && testResult.decode?.imageDataUri" class="test-field">
+                                    <content-image-viewer
+                                        :mime="testResult.decode.mimeType"
+                                        :size="testResult.decode.decodedSize"
+                                        :src="testResult.decode.imageDataUri"
+                                        compact />
+                                </div>
+                                <div v-else-if="testResult.decode?.ok && testResult.decode?.outputText" class="test-field">
                                     <span class="test-label">{{ $t('dialogue.decoder.test_output_text') }}:</span>
                                     <pre class="test-pre">{{ testResult.decode.outputText.slice(0, 1024) }}</pre>
                                 </div>

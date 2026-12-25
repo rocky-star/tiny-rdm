@@ -18,13 +18,14 @@ const props = defineProps({
         default: formatTypes.RAW,
     },
     disabled: Boolean,
+    allowImage: Boolean,
 })
 
 const prefStore = usePreferencesStore()
 const dialogStore = useDialogStore()
 
 const formatTypeOption = computed(() => {
-    return map(formatTypes, (t) => t)
+    return map(formatTypes, (t) => t).filter((t) => t !== formatTypes.IMAGE || props.allowImage)
 })
 
 const decodeTypeOption = computed(() => {
@@ -53,7 +54,7 @@ const onFormatChanged = (selDecode, selFormat) => {
     if (!some([...buildin, ...external], (val) => val === selDecode)) {
         selDecode = decodeTypes.NONE
     }
-    if (!some(formatTypes, (val) => val === selFormat)) {
+    if (!some(formatTypeOption.value, (val) => val === selFormat)) {
         // set to auto chose format
         selFormat = ''
     }

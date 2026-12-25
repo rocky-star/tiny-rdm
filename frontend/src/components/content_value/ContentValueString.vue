@@ -11,6 +11,7 @@ import useBrowserStore from 'stores/browser.js'
 import { decodeRedisKey } from '@/utils/key_convert.js'
 import FormatSelector from '@/components/content_value/FormatSelector.vue'
 import ContentEditor from '@/components/content_value/ContentEditor.vue'
+import ContentImageViewer from '@/components/content_value/ContentImageViewer.vue'
 import { formatBytes } from '@/utils/byte_convert.js'
 import { ClipboardSetText } from 'wailsjs/runtime/runtime.js'
 
@@ -68,12 +69,19 @@ const viewAs = reactive({
     value: null,
     format: '',
     decode: '',
+    mime: '',
+    decodedSize: 0,
 })
 
 const editingContent = ref('')
 const resetKey = ref('')
 
+const isImageView = computed(() => viewAs.format === formatTypes.IMAGE && !!viewAs.mime)
+
 const enableSave = computed(() => {
+    if (isImageView.value) {
+        return false
+    }
     return editingContent.value !== (viewAs.value ?? '') && !props.loading
 })
 
@@ -106,6 +114,8 @@ const onFormatChanged = async (decode = '', format = '') => {
             value,
             decode: retDecode,
             format: retFormat,
+            mime,
+            decodedSize,
             decodeError,
             canceled,
         } = await browserStore.convertValue({
@@ -122,7 +132,9 @@ const onFormatChanged = async (decode = '', format = '') => {
         }
         editingContent.value = viewAs.value = value
         viewAs.decode = decode || retDecode
-        viewAs.format = format || retFormat
+        viewAs.format = retFormat || format
+        viewAs.mime = mime || ''
+        viewAs.decodedSize = decodedSize || 0
         browserStore.setSelectedFormat(props.name, props.keyPath, props.db, viewAs.format, viewAs.decode)
         resetKey.value = Date.now().toString()
     } finally {
@@ -183,6 +195,8 @@ defineExpose({
         viewAs.value = null
         viewAs.decode = ''
         viewAs.format = ''
+        viewAs.mime = ''
+        viewAs.decodedSize = 0
         editingContent.value = ''
     },
 })
@@ -214,7 +228,14 @@ defineExpose({
             </n-button-group>
         </div>
         <div class="value-wrapper value-item-part flex-item-expand flex-box-v">
+            <content-image-viewer
+                v-if="isImageView"
+                :mime="viewAs.mime"
+                :size="viewAs.decodedSize"
+                :src="displayValue"
+                class="flex-item-expand" />
             <content-editor
+                v-else
                 :content="displayValue"
                 :language="viewLanguage"
                 :loading="props.loading"
@@ -234,6 +255,7 @@ defineExpose({
             <n-text v-if="showMemoryUsage">{{ $t('interface.memory_usage') }}: {{ formatBytes(props.size) }}</n-text>
             <div class="flex-item-expand" />
             <format-selector
+                :allow-image="!!viewAs.mime"
                 :decode="viewAs.decode"
                 :disabled="enableSave"
                 :format="viewAs.format"

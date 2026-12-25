@@ -12,6 +12,7 @@ import WindowClose from '@/components/icons/WindowClose.vue'
 import Pin from '@/components/icons/Pin.vue'
 import OffScreen from '@/components/icons/OffScreen.vue'
 import ContentEditor from '@/components/content_value/ContentEditor.vue'
+import ContentImageViewer from '@/components/content_value/ContentImageViewer.vue'
 import { isEmpty, toString } from 'lodash'
 
 const props = defineProps({
@@ -65,6 +66,8 @@ watchEffect(
             convertSeq++
             loading.value = false
             viewAs.value = ''
+            viewAs.mime = ''
+            viewAs.decodedSize = 0
         }
     },
     {
@@ -79,6 +82,8 @@ const viewAs = reactive({
     value: '',
     format: formatTypes.RAW,
     decode: decodeTypes.NONE,
+    mime: '',
+    decodedSize: 0,
 })
 const displayValue = computed(() => {
     if (loading.value) {
@@ -90,7 +95,11 @@ const displayValue = computed(() => {
     return viewAs.value
 })
 const editingContent = ref('')
+const isImageView = computed(() => viewAs.format === formatTypes.IMAGE && !!viewAs.mime)
 const enableSave = computed(() => {
+    if (isImageView.value) {
+        return toString(props.field) !== viewAs.field
+    }
     return toString(props.field) !== viewAs.field || editingContent.value !== viewAs.value
 })
 
@@ -125,6 +134,8 @@ const onFormatChanged = async (decode = null, format = null) => {
             value,
             decode: retDecode,
             format: retFormat,
+            mime,
+            decodedSize,
             decodeError,
             canceled,
         } = await browserStore.convertValue({
@@ -142,7 +153,9 @@ const onFormatChanged = async (decode = null, format = null) => {
         viewAs.field = props.field + ''
         editingContent.value = viewAs.value = value
         viewAs.decode = decode || retDecode
-        viewAs.format = format || retFormat
+        viewAs.format = retFormat || format
+        viewAs.mime = mime || ''
+        viewAs.decodedSize = decodedSize || 0
         emit('update:decode', viewAs.decode)
         emit('update:format', viewAs.format)
     } finally {
@@ -196,7 +209,15 @@ const onSave = () => {
                 <!-- value -->
                 <div class="editor-content-item flex-box-v flex-item-expand">
                     <div class="editor-content-item-label">{{ props.valueLabel }}</div>
+                    <content-image-viewer
+                        v-if="isImageView"
+                        :border="true"
+                        :mime="viewAs.mime"
+                        :size="viewAs.decodedSize"
+                        :src="displayValue"
+                        class="flex-item-expand" />
                     <content-editor
+                        v-else
                         :border="true"
                         :content="displayValue"
                         :key-path="viewAs.field"
@@ -206,6 +227,7 @@ const onSave = () => {
                         @reset="onInput"
                         @save="onSave" />
                     <format-selector
+                        :allow-image="!!viewAs.mime"
                         :decode="viewAs.decode"
                         :format="viewAs.format"
                         style="margin-top: 5px"

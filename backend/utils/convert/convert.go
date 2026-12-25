@@ -143,54 +143,92 @@ func tryAutoBuiltIn(ctx context.Context, name, str string) (string, bool, error)
 	}
 }
 
+type ConvertResult struct {
+	Value       string
+	Decode      string
+	Format      string
+	MimeType    string
+	DecodedSize int
+	Err         error
+}
+
 // ConvertTo convert string to specified type
 // @param decodeType empty string indicates automatic detection
 // @param formatType empty string indicates automatic detection
 // @param custom decoder if any
 func ConvertTo(str, decodeType, formatType string, customDecoder []CmdConvert) (value, resultDecode, resultFormat string) {
-	value, resultDecode, resultFormat, _ = ConvertToWithContext(context.Background(), str, decodeType, formatType, customDecoder)
-	return
+	res := ConvertValueDetail(context.Background(), str, decodeType, formatType, customDecoder)
+	return res.Value, res.Decode, res.Format
 }
 
 // ConvertToWithContext converts string with cancellation support and surfaces manual custom decoder errors.
 func ConvertToWithContext(ctx context.Context, str, decodeType, formatType string, customDecoder []CmdConvert) (value, resultDecode, resultFormat string, err error) {
+	res := ConvertValueDetail(ctx, str, decodeType, formatType, customDecoder)
+	return res.Value, res.Decode, res.Format, res.Err
+}
+
+// ConvertValueDetail converts string with full metadata including external decoder MIME directives.
+func ConvertValueDetail(ctx context.Context, str, decodeType, formatType string, customDecoder []CmdConvert) ConvertResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if len(str) <= 0 {
 		// empty content
-		if len(formatType) <= 0 {
-			resultFormat = types.FORMAT_RAW
-		} else {
-			resultFormat = formatType
+		resFormat := formatType
+		if len(resFormat) <= 0 {
+			resFormat = types.FORMAT_RAW
 		}
-		if len(decodeType) <= 0 {
-			resultDecode = types.DECODE_NONE
-		} else {
-			resultDecode = decodeType
+		resDecode := decodeType
+		if len(resDecode) <= 0 {
+			resDecode = types.DECODE_NONE
 		}
-		return
+		return ConvertResult{
+			Decode: resDecode,
+			Format: resFormat,
+		}
 	}
 
 	// decode first
-	value, resultDecode, err = decodeWithContext(ctx, str, decodeType, customDecoder)
+	decodedVal, resultDecode, mimeType, err := decodeWithContext(ctx, str, decodeType, customDecoder)
 	if err != nil && errors.Is(err, context.Canceled) {
-		resultFormat = formatType
-		if len(resultFormat) <= 0 {
-			resultFormat = types.FORMAT_RAW
+		resFormat := formatType
+		if len(resFormat) <= 0 {
+			resFormat = types.FORMAT_RAW
 		}
-		return
+		return ConvertResult{
+			Value:  decodedVal,
+			Decode: resultDecode,
+			Format: resFormat,
+			Err:    err,
+		}
 	}
-	// then format content
-	if len(formatType) <= 0 {
-		value, resultFormat = autoViewAs(value)
+
+	res := ConvertResult{
+		Decode:      resultDecode,
+		DecodedSize: len(decodedVal),
+		Err:         err,
+	}
+
+	// Only enter Image view when external decoder explicitly reports a supported [RDM-MIME image/...] directive
+	if normMime, isImg := NormalizeSupportedImageMime(mimeType); isImg {
+		res.MimeType = normMime
+		if len(formatType) <= 0 || formatType == types.FORMAT_IMAGE {
+			res.Value = EncodeImageDataURI(normMime, []byte(decodedVal))
+			res.Format = types.FORMAT_IMAGE
+			return res
+		}
+	}
+
+	// Format as text/hex/etc.
+	if len(formatType) <= 0 || formatType == types.FORMAT_IMAGE {
+		res.Value, res.Format = autoViewAs(decodedVal)
 	} else {
-		value, resultFormat = viewAs(value, formatType)
+		res.Value, res.Format = viewAs(decodedVal, formatType)
 	}
-	return
+	return res
 }
 
-func decodeWithContext(ctx context.Context, str, decodeType string, customDecoder []CmdConvert) (value, resultDecode string, err error) {
+func decodeWithContext(ctx context.Context, str, decodeType string, customDecoder []CmdConvert) (value, resultDecode, mimeType string, err error) {
 	if len(decodeType) > 0 {
 		value = str
 		resultDecode = decodeType
@@ -204,6 +242,7 @@ func decodeWithContext(ctx context.Context, str, decodeType string, customDecode
 			if res.Status == ExecStatusOK {
 				ClearDecoderCooldown(decoder.CooldownKey())
 				value = res.Output
+				mimeType = res.MimeType
 				return
 			}
 			if res.ErrKind == ErrKindCanceled {
@@ -222,13 +261,13 @@ func decodeWithContext(ctx context.Context, str, decodeType string, customDecode
 		return
 	}
 
-	value, resultDecode, err = autoDecodeWithContext(ctx, str, customDecoder)
+	value, resultDecode, mimeType, err = autoDecodeWithContext(ctx, str, customDecoder)
 	return
 }
 
 // attempt try possible decode method
 // if no decode is possible, it will return the origin string value and "none" decode type
-func autoDecodeWithContext(ctx context.Context, str string, customDecoder []CmdConvert) (value, resultDecode string, err error) {
+func autoDecodeWithContext(ctx context.Context, str string, customDecoder []CmdConvert) (value, resultDecode, mimeType string, err error) {
 	if len(str) > 0 {
 		// pure digit content may incorrect regard as some encoded type, skip decode
 		if match, _ := regexp.MatchString(`^\d+$`, str); !match {
@@ -239,15 +278,15 @@ func autoDecodeWithContext(ctx context.Context, str string, customDecoder []CmdC
 						continue
 					}
 					if ctx.Err() != nil {
-						return str, types.DECODE_NONE, ctx.Err()
+						return str, types.DECODE_NONE, "", ctx.Err()
 					}
 					if decoder.BuiltIn {
 						v, ok, bErr := tryAutoBuiltIn(ctx, decoder.Name, str)
 						if bErr != nil {
-							return str, types.DECODE_NONE, bErr
+							return str, types.DECODE_NONE, "", bErr
 						}
 						if ok {
-							return v, decoder.Name, nil
+							return v, decoder.Name, "", nil
 						}
 						continue
 					}
@@ -257,16 +296,16 @@ func autoDecodeWithContext(ctx context.Context, str string, customDecoder []CmdC
 					}
 					res := decoder.DecodeWithContext(ctx, str, true)
 					if res.Status == ExecStatusOK {
-						return res.Output, decoder.Name, nil
+						return res.Output, decoder.Name, res.MimeType, nil
 					}
 					if res.ErrKind == ErrKindCanceled {
-						return str, types.DECODE_NONE, context.Canceled
+						return str, types.DECODE_NONE, "", context.Canceled
 					}
 					if res.ShouldTriggerCooldown() {
 						MarkDecoderCooldown(cooldownKey)
 					}
 				}
-				return str, types.DECODE_NONE, nil
+				return str, types.DECODE_NONE, "", nil
 			}
 
 			// Default fallback order when caller only passes external decoders (no unified built-in rules)
@@ -276,10 +315,10 @@ func autoDecodeWithContext(ctx context.Context, str string, customDecoder []CmdC
 				}
 				v, ok, bErr := tryAutoBuiltIn(ctx, name, str)
 				if bErr != nil {
-					return str, types.DECODE_NONE, bErr
+					return str, types.DECODE_NONE, "", bErr
 				}
 				if ok {
-					return v, name, nil
+					return v, name, "", nil
 				}
 			}
 
@@ -289,7 +328,7 @@ func autoDecodeWithContext(ctx context.Context, str string, customDecoder []CmdC
 					continue
 				}
 				if ctx.Err() != nil {
-					return str, types.DECODE_NONE, ctx.Err()
+					return str, types.DECODE_NONE, "", ctx.Err()
 				}
 				cooldownKey := decoder.CooldownKey()
 				if IsDecoderCoolingDown(cooldownKey) {
@@ -297,10 +336,10 @@ func autoDecodeWithContext(ctx context.Context, str string, customDecoder []CmdC
 				}
 				res := decoder.DecodeWithContext(ctx, str, true)
 				if res.Status == ExecStatusOK {
-					return res.Output, decoder.Name, nil
+					return res.Output, decoder.Name, res.MimeType, nil
 				}
 				if res.ErrKind == ErrKindCanceled {
-					return str, types.DECODE_NONE, context.Canceled
+					return str, types.DECODE_NONE, "", context.Canceled
 				}
 				if res.ShouldTriggerCooldown() {
 					MarkDecoderCooldown(cooldownKey)
@@ -370,7 +409,14 @@ func SaveAsWithContext(ctx context.Context, str, format, decode string, customDe
 		ctx = context.Background()
 	}
 	value = str
-	if buildingFormatter, ok := BuildInFormatters[format]; ok {
+	if format == types.FORMAT_IMAGE {
+		if raw, ok := DecodeImageDataURI(str); ok {
+			value = string(raw)
+		} else {
+			err = errors.New("invalid image data")
+			return
+		}
+	} else if buildingFormatter, ok := BuildInFormatters[format]; ok {
 		if formattedStr, ok := buildingFormatter.Encode(str); ok {
 			value = formattedStr
 		} else {

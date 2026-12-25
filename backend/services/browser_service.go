@@ -1280,17 +1280,19 @@ func (b *browserService) ConvertValueWithSession(value any, decode, format, sess
 		}()
 	}
 
-	convertedVal, retDecode, retFormat, err := convutil.ConvertToWithContext(ctx, str, decode, format, Preferences().GetDecoder())
+	res := convutil.ConvertValueDetail(ctx, str, decode, format, Preferences().GetDecoder())
 	data := map[string]any{
-		"value":  convertedVal,
-		"decode": retDecode,
-		"format": retFormat,
+		"value":       res.Value,
+		"decode":      res.Decode,
+		"format":      res.Format,
+		"mime":        res.MimeType,
+		"decodedSize": res.DecodedSize,
 	}
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
+	if res.Err != nil {
+		if errors.Is(res.Err, context.Canceled) {
 			data["canceled"] = true
 		} else {
-			data["decodeError"] = err.Error()
+			data["decodeError"] = res.Err.Error()
 		}
 	}
 	resp.Success = true

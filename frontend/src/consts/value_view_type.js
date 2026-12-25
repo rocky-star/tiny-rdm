@@ -11,6 +11,7 @@ export const formatTypes = {
     HEX: 'Hex',
     BINARY: 'Binary',
     BITSET: 'BitSet',
+    IMAGE: 'Image',
 }
 
 /**

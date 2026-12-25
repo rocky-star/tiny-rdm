@@ -401,3 +401,60 @@ awk 'BEGIN { chunk="AAAA"; for(i=0;i<10;i++) chunk=chunk chunk; for(i=0;i<500;i+
 		t.Fatalf("expected output_limit error, got: %+v", res)
 	}
 }
+
+func TestRDMMimeDirectiveImagePreviewAndFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test scripts require POSIX sh")
+	}
+	ClearAllDecoderCooldowns()
+	t.Cleanup(ClearAllDecoderCooldowns)
+
+	dir := t.TempDir()
+	// 1. Emits [RDM-MIME image/jpeg] on stdout leading line followed by standard Base64
+	stdoutMimeScript := writeTestScript(t, dir, "stdout_mime.sh", `#!/bin/sh
+cat >/dev/null
+printf "[RDM-MIME image/jpeg]\n"
+printf "/9j/4AAQ"
+`)
+	// 2. Emits [RDM-MIME image/png] on stderr while keeping stdout pure Base64
+	stderrMimeScript := writeTestScript(t, dir, "stderr_mime.sh", `#!/bin/sh
+cat >/dev/null
+printf "[RDM-MIME image/png]\n" >&2
+printf "iVBORw0K"
+`)
+	// 3. Emits unsupported MIME [RDM-MIME application/pdf] -> must NOT switch to Image format
+	pdfMimeScript := writeTestScript(t, dir, "pdf_mime.sh", `#!/bin/sh
+cat >/dev/null
+printf "[RDM-MIME application/pdf]\n"
+printf "JVBERi0x"
+`)
+
+	decStdout := []CmdConvert{{Name: "JpgStdout", Auto: true, Protocol: DecoderProtocolStdin, DecodePath: stdoutMimeScript}}
+	res1 := ConvertValueDetail(context.Background(), "raw", "", "", decStdout)
+	if res1.Err != nil || res1.Decode != "JpgStdout" || res1.Format != types.FORMAT_IMAGE || res1.MimeType != "image/jpeg" {
+		t.Fatalf("expected Image/image/jpeg from stdout directive, got: %+v", res1)
+	}
+	if res1.Value != "data:image/jpeg;base64,/9j/4AAQ" || res1.DecodedSize != 6 {
+		t.Fatalf("unexpected image data URI or size: %+v", res1)
+	}
+
+	// Manually switching format to Hex still works and preserves MimeType so user can switch back to Image
+	resHex := ConvertValueDetail(context.Background(), "raw", "JpgStdout", types.FORMAT_HEX, decStdout)
+	if resHex.Format != types.FORMAT_HEX || resHex.MimeType != "image/jpeg" || !strings.HasPrefix(resHex.Value, `\xFF\xD8\xFF`) {
+		t.Fatalf("expected Hex view with preserved mime, got: %+v", resHex)
+	}
+
+	// Stderr directive keeps stdout pure Base64 and still enters Image view
+	decStderr := []CmdConvert{{Name: "PngStderr", Auto: true, Protocol: DecoderProtocolStdin, DecodePath: stderrMimeScript}}
+	res2 := ConvertValueDetail(context.Background(), "raw", "", "", decStderr)
+	if res2.Err != nil || res2.Format != types.FORMAT_IMAGE || res2.MimeType != "image/png" || res2.Value != "data:image/png;base64,iVBORw0K" {
+		t.Fatalf("expected Image/image/png from stderr directive, got: %+v", res2)
+	}
+
+	// Unsupported MIME must NOT enter Image view
+	decPdf := []CmdConvert{{Name: "PdfMime", Auto: true, Protocol: DecoderProtocolStdin, DecodePath: pdfMimeScript}}
+	res3 := ConvertValueDetail(context.Background(), "raw", "", "", decPdf)
+	if res3.Err != nil || res3.Format == types.FORMAT_IMAGE || res3.MimeType != "" {
+		t.Fatalf("unsupported MIME should not trigger Image format, got: %+v", res3)
+	}
+}

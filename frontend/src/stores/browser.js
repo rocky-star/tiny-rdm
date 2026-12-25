@@ -596,13 +596,23 @@ const useBrowserStore = defineStore('browser', {
                         value: retVal,
                         decode: retDecode,
                         format: retFormat,
+                        mime = '',
+                        decodedSize = 0,
                         decodeError = '',
                         canceled = false,
                     } = data
-                    return { value: retVal, decode: retDecode, format: retFormat, decodeError, canceled }
+                    return {
+                        value: retVal,
+                        decode: retDecode,
+                        format: retFormat,
+                        mime,
+                        decodedSize,
+                        decodeError,
+                        canceled,
+                    }
                 }
             } catch (e) {}
-            return { value, decode, format, decodeError: '', canceled: false }
+            return { value, decode, format, mime: '', decodedSize: 0, decodeError: '', canceled: false }
         },
 
         /**

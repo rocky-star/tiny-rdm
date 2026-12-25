@@ -304,6 +304,9 @@ type testDecoderStepResult struct {
 	ExitCode     int    `json:"exitCode"`
 	OutputBase64 string `json:"outputBase64"`
 	OutputText   string `json:"outputText,omitempty"`
+	MimeType     string `json:"mimeType,omitempty"`
+	ImageDataURI string `json:"imageDataUri,omitempty"`
+	DecodedSize  int    `json:"decodedSize,omitempty"`
 	Stderr       string `json:"stderr"`
 	ErrKind      string `json:"errKind,omitempty"`
 	ErrMsg       string `json:"errMsg,omitempty"`
@@ -315,13 +318,20 @@ func toTestStepResult(res convutil.ExecResult, includeText bool) testDecoderStep
 		OK:           res.Status == convutil.ExecStatusOK,
 		ExitCode:     res.ExitCode,
 		OutputBase64: res.OutputBase64,
+		MimeType:     res.MimeType,
 		Stderr:       res.Stderr,
 		ErrKind:      res.ErrKind,
 		ErrMsg:       res.ErrMsg,
 		DurationMs:   res.DurationMs,
 	}
 	if includeText && step.OK {
-		step.OutputText = res.Output
+		step.DecodedSize = len(res.Output)
+		if normMime, isImg := convutil.NormalizeSupportedImageMime(res.MimeType); isImg {
+			step.MimeType = normMime
+			step.ImageDataURI = convutil.EncodeImageDataURI(normMime, []byte(res.Output))
+		} else {
+			step.OutputText = res.Output
+		}
 	}
 	return step
 }

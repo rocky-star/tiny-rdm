@@ -56,6 +56,7 @@ const (
 type ExecResult struct {
 	Output       string
 	OutputBase64 string
+	MimeType     string
 	Status       ExecStatus
 	ExitCode     int
 	Stderr       string
@@ -297,9 +298,10 @@ func (c CmdConvert) execOperation(ctx context.Context, str, execPath, workDir st
 	}
 
 	cmdOut := runExternalCommand(opCtx, cfg)
+	stderrMime, cleanStderr := extractMimeFromStderr(cmdOut.Stderr)
 	res := ExecResult{
 		ExitCode:   cmdOut.ExitCode,
-		Stderr:     cmdOut.Stderr,
+		Stderr:     cleanStderr,
 		DurationMs: time.Since(start).Milliseconds(),
 	}
 
@@ -352,7 +354,8 @@ func (c CmdConvert) execOperation(ctx context.Context, str, execPath, workDir st
 			return res
 		}
 
-		decoded, err := DecodeStrictStdBase64(cmdOut.Stdout, maxDecodedBytes)
+		stdoutMime, payloadBytes := extractMimeFromStdout(cmdOut.Stdout)
+		decoded, err := DecodeStrictStdBase64(payloadBytes, maxDecodedBytes)
 		if err != nil {
 			res.Status = ExecStatusError
 			if errors.Is(err, ErrOutputExceeded) {
@@ -366,7 +369,12 @@ func (c CmdConvert) execOperation(ctx context.Context, str, execPath, workDir st
 		}
 		res.Status = ExecStatusOK
 		res.Output = string(decoded)
-		res.OutputBase64 = string(trimASCIIWhitespace(cmdOut.Stdout))
+		res.OutputBase64 = string(trimASCIIWhitespace(payloadBytes))
+		if stdoutMime != "" {
+			res.MimeType = stdoutMime
+		} else {
+			res.MimeType = stderrMime
+		}
 		return res
 	}
 
@@ -377,8 +385,9 @@ func (c CmdConvert) execOperation(ctx context.Context, str, execPath, workDir st
 		res.ErrMsg = fmt.Sprintf("process exited with code %d", cmdOut.ExitCode)
 		return res
 	}
-	trimmedLegacy := strings.TrimRight(string(cmdOut.Stdout), "\r\n")
-	if len(cmdOut.Stdout) == 0 || trimmedLegacy == "[RDM-ERROR]" {
+	stdoutMime, payloadBytes := extractMimeFromStdout(cmdOut.Stdout)
+	trimmedLegacy := strings.TrimRight(string(payloadBytes), "\r\n")
+	if len(payloadBytes) == 0 || trimmedLegacy == "[RDM-ERROR]" {
 		if autoDetect && trimmedLegacy == "[RDM-ERROR]" {
 			res.Status = ExecStatusMismatch
 			return res
@@ -389,8 +398,8 @@ func (c CmdConvert) execOperation(ctx context.Context, str, execPath, workDir st
 		return res
 	}
 
-	outputContent := make([]byte, base64.StdEncoding.DecodedLen(len(cmdOut.Stdout)))
-	n, err := base64.StdEncoding.Decode(outputContent, cmdOut.Stdout)
+	outputContent := make([]byte, base64.StdEncoding.DecodedLen(len(payloadBytes)))
+	n, err := base64.StdEncoding.Decode(outputContent, payloadBytes)
 	if err != nil {
 		res.Status = ExecStatusError
 		res.ErrKind = ErrKindInvalidBase64
@@ -406,6 +415,11 @@ func (c CmdConvert) execOperation(ctx context.Context, str, execPath, workDir st
 	res.Status = ExecStatusOK
 	res.Output = string(outputContent[:n])
 	res.OutputBase64 = base64.StdEncoding.EncodeToString(outputContent[:n])
+	if stdoutMime != "" {
+		res.MimeType = stdoutMime
+	} else {
+		res.MimeType = stderrMime
+	}
 	return res
 }
 
