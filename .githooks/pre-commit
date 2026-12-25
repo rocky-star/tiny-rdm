@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+cd "$ROOT_DIR"
+
+GO_FILES=()
+FRONTEND_FILES=()
+
+while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    case "$f" in
+        *.go)
+            GO_FILES+=("$f")
+            ;;
+        frontend/src/langs/*|frontend/wailsjs/*|frontend/dist/*)
+            ;;
+        frontend/src/*.js|frontend/src/*.ts|frontend/src/*.vue|frontend/src/*.scss|frontend/src/*.css)
+            FRONTEND_FILES+=("$f")
+            ;;
+    esac
+done < <(git diff --cached --name-only --diff-filter=ACMR)
+
+if [[ ${#GO_FILES[@]} -eq 0 && ${#FRONTEND_FILES[@]} -eq 0 ]]; then
+    exit 0
+fi
+
+# 1. Go format & vet on staged packages
+if [[ ${#GO_FILES[@]} -gt 0 ]]; then
+    echo "[pre-commit] Checking gofmt (${#GO_FILES[@]} file(s))..."
+    UNFORMATTED="$(gofmt -l "${GO_FILES[@]}")"
+    if [[ -n "$UNFORMATTED" ]]; then
+        echo "[pre-commit] The following Go files are not formatted with gofmt:"
+        echo "$UNFORMATTED"
+        echo "[pre-commit] Run: gofmt -w $(echo "$UNFORMATTED" | tr '\n' ' ')"
+        exit 1
+    fi
+
+    RAW_PKGS=()
+    for f in "${GO_FILES[@]}"; do
+        dir="$(dirname "$f")"
+        if [[ "$dir" == "." ]]; then
+            RAW_PKGS+=(".")
+        else
+            RAW_PKGS+=("./$dir")
+        fi
+    done
+
+    DESKTOP_PKGS=()
+    WEB_PKGS=()
+    while IFS= read -r pkg; do
+        [[ -z "$pkg" ]] && continue
+        WEB_PKGS+=("$pkg")
+        # backend/api is web-only (//go:build web)
+        if [[ "$pkg" != "./backend/api" && "$pkg" != ./backend/api/* ]]; then
+            DESKTOP_PKGS+=("$pkg")
+        fi
+    done < <(printf '%s\n' "${RAW_PKGS[@]}" | sort -u)
+
+    if [[ ${#DESKTOP_PKGS[@]} -gt 0 ]]; then
+        echo "[pre-commit] Running go vet (desktop): ${DESKTOP_PKGS[*]}"
+        go vet "${DESKTOP_PKGS[@]}"
+    fi
+    if [[ ${#WEB_PKGS[@]} -gt 0 ]]; then
+        echo "[pre-commit] Running go vet (web): ${WEB_PKGS[*]}"
+        go vet -tags web "${WEB_PKGS[@]}"
+    fi
+fi
+
+# 2. Frontend Prettier check on staged source files
+if [[ ${#FRONTEND_FILES[@]} -gt 0 ]]; then
+    if [[ -f "$ROOT_DIR/frontend/node_modules/.bin/prettier" ]]; then
+        REL_FILES=()
+        for f in "${FRONTEND_FILES[@]}"; do
+            REL_FILES+=("${f#frontend/}")
+        done
+        echo "[pre-commit] Checking Prettier (${#REL_FILES[@]} file(s))..."
+        if ! (cd "$ROOT_DIR/frontend" && ./node_modules/.bin/prettier --check "${REL_FILES[@]}"); then
+            echo "[pre-commit] Run: (cd frontend && ./node_modules/.bin/prettier --write ${REL_FILES[*]})"
+            exit 1
+        fi
+    else
+        echo "[pre-commit] Skipping Prettier check (frontend/node_modules not installed)"
+    fi
+fi
+
+echo "[pre-commit] Passed."

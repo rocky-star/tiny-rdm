@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+cd "$ROOT_DIR"
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+RUN_GO=0
+RUN_FRONTEND=0
+HAS_UPDATES=0
+
+# Read pushed refs from stdin: <local_ref> <local_sha> <remote_ref> <remote_sha>
+if [[ ! -t 0 ]]; then
+    while read -r local_ref local_sha remote_ref remote_sha; do
+        [[ -z "${local_sha:-}" ]] && continue
+        # Skip branch/tag deletions
+        if [[ "$local_sha" == "$ZERO_SHA" ]]; then
+            continue
+        fi
+        HAS_UPDATES=1
+
+        if [[ "$remote_sha" == "$ZERO_SHA" ]] || ! git rev-parse --verify "${remote_sha}^{commit}" >/dev/null 2>&1; then
+            # New or unknown remote ref: run full checks
+            RUN_GO=1
+            RUN_FRONTEND=1
+            break
+        fi
+
+        while IFS= read -r file; do
+            case "$file" in
+                *.go|go.mod|go.sum)
+                    RUN_GO=1
+                    ;;
+                frontend/*)
+                    RUN_FRONTEND=1
+                    ;;
+            esac
+        done < <(git diff --name-only "$remote_sha..$local_sha")
+    done
+else
+    # Allow manual invocation: ./.githooks/pre-push
+    HAS_UPDATES=1
+    RUN_GO=1
+    RUN_FRONTEND=1
+fi
+
+if [[ "$HAS_UPDATES" -eq 0 ]]; then
+    exit 0
+fi
+
+if [[ "$RUN_GO" -eq 1 ]]; then
+    echo "[pre-push] Running go vet & race tests (desktop)..."
+    go vet ./...
+    go test -race ./...
+
+    echo "[pre-push] Running go vet & race tests (web)..."
+    go vet -tags web ./...
+    go test -race -tags web ./...
+
+    echo "[pre-push] Verifying web build..."
+    go build -tags web ./...
+fi
+
+if [[ "$RUN_FRONTEND" -eq 1 ]]; then
+    if [[ -d "$ROOT_DIR/frontend/node_modules" ]]; then
+        echo "[pre-push] Verifying frontend build (desktop)..."
+        (cd "$ROOT_DIR/frontend" && npm run build)
+
+        echo "[pre-push] Verifying frontend build (web)..."
+        (cd "$ROOT_DIR/frontend" && VITE_WEB=true npm run build)
+    else
+        echo "[pre-push] Skipping frontend build (frontend/node_modules not installed)"
+    fi
+fi
+
+echo "[pre-push] Passed."
