@@ -55,9 +55,7 @@ func SetupRouter() *gin.Engine {
 
 	// Public routes (no auth required)
 	registerAuthRoutes(r)
-	r.GET("/api/preferences/version", func(c *gin.Context) {
-		c.JSON(http.StatusOK, services.Preferences().GetAppVersion())
-	})
+	r.GET("/api/preferences/version", handleCall(services.Preferences().GetAppVersion))
 
 	// WebSocket endpoint (auth checked via cookie + origin)
 	r.GET("/ws", wsAuthCheck(), Hub().HandleWebSocket)

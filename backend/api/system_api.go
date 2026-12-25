@@ -48,9 +48,7 @@ func sanitizeFilename(name string) string {
 func registerSystemRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/system")
 
-	g.GET("/info", func(c *gin.Context) {
-		c.JSON(http.StatusOK, services.System().Info())
-	})
+	g.GET("/info", handleCall(services.System().Info))
 
 	// Web replacement for native file dialog - select file
 	g.POST("/select-file", func(c *gin.Context) {

@@ -3,7 +3,6 @@
 package api
 
 import (
-	"net/http"
 	"tinyrdm/backend/services"
 	"tinyrdm/backend/types"
 
@@ -12,29 +11,14 @@ import (
 
 func registerCLIRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/cli")
+	cli := services.Cli()
 
-	g.POST("/start", func(c *gin.Context) {
-		var req struct {
-			Server string `json:"server"`
-			DB     int    `json:"db"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Cli().StartCli(req.Server, req.DB))
-	})
-
-	g.POST("/close", func(c *gin.Context) {
-		var req struct {
-			Server string `json:"server"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Cli().CloseCli(req.Server))
-	})
+	g.POST("/start", bindJSON(func(req serverDBReq) types.JSResp {
+		return cli.StartCli(req.Server, req.DB)
+	}))
+	g.POST("/close", bindJSON(func(req serverReq) types.JSResp {
+		return cli.CloseCli(req.Server)
+	}))
 
 	// CLI input is handled via WebSocket - the frontend sends
 	// {"event": "cmd:input:<server>", "data": "<command>"} over WS

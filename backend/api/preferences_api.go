@@ -3,60 +3,21 @@
 package api
 
 import (
-	"net/http"
 	"tinyrdm/backend/services"
-	"tinyrdm/backend/types"
 
 	"github.com/gin-gonic/gin"
 )
 
 func registerPreferencesRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/preferences")
+	pref := services.Preferences()
 
-	g.GET("/get", func(c *gin.Context) {
-		c.JSON(http.StatusOK, services.Preferences().GetPreferences())
-	})
-
-	g.POST("/set", func(c *gin.Context) {
-		var pf types.Preferences
-		if err := c.ShouldBindJSON(&pf); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Preferences().SetPreferences(pf))
-	})
-
-	g.POST("/update", func(c *gin.Context) {
-		var value map[string]any
-		if err := c.ShouldBindJSON(&value); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Preferences().UpdatePreferences(value))
-	})
-
-	g.POST("/restore", func(c *gin.Context) {
-		c.JSON(http.StatusOK, services.Preferences().RestorePreferences())
-	})
-
-	g.GET("/font-list", func(c *gin.Context) {
-		c.JSON(http.StatusOK, services.Preferences().GetFontList())
-	})
-
-	g.GET("/buildin-decoder", func(c *gin.Context) {
-		c.JSON(http.StatusOK, services.Preferences().GetBuildInDecoder())
-	})
-
-	g.POST("/test-decoder", func(c *gin.Context) {
-		var param types.TestDecoderParam
-		if err := c.ShouldBindJSON(&param); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Preferences().TestDecoder(param))
-	})
-
-	g.GET("/check-update", func(c *gin.Context) {
-		c.JSON(http.StatusOK, services.Preferences().CheckForUpdate())
-	})
+	g.GET("/get", handleCall(pref.GetPreferences))
+	g.POST("/set", bindJSON(pref.SetPreferences))
+	g.POST("/update", bindJSON(pref.UpdatePreferences))
+	g.POST("/restore", handleCall(pref.RestorePreferences))
+	g.GET("/font-list", handleCall(pref.GetFontList))
+	g.GET("/buildin-decoder", handleCall(pref.GetBuildInDecoder))
+	g.POST("/test-decoder", bindJSON(pref.TestDecoder))
+	g.GET("/check-update", handleCall(pref.CheckForUpdate))
 }

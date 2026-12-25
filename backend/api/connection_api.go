@@ -3,7 +3,6 @@
 package api
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"tinyrdm/backend/services"
@@ -12,161 +11,97 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+type (
+	saveConnectionReq struct {
+		Name  string                 `json:"name"`
+		Param types.ConnectionConfig `json:"param"`
+	}
+
+	saveSortedConnectionReq struct {
+		Conns []types.Connection `json:"conns"`
+	}
+
+	renameGroupReq struct {
+		Name    string `json:"name"`
+		NewName string `json:"newName"`
+	}
+
+	saveLastDBReq struct {
+		Name string `json:"name"`
+		DB   int    `json:"db"`
+	}
+
+	saveRefreshIntervalReq struct {
+		Name     string `json:"name"`
+		Interval int    `json:"interval"`
+	}
+
+	parseURLReq struct {
+		URL string `json:"url"`
+	}
+)
+
 func registerConnectionRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/connection")
+	conn := services.Connection()
 
-	g.GET("/list", func(c *gin.Context) {
-		c.JSON(http.StatusOK, services.Connection().ListConnection())
-	})
-
+	g.GET("/list", handleCall(conn.ListConnection))
 	g.GET("/get", func(c *gin.Context) {
-		name := c.Query("name")
-		c.JSON(http.StatusOK, services.Connection().GetConnection(name))
+		c.JSON(http.StatusOK, conn.GetConnection(c.Query("name")))
 	})
-
-	g.POST("/save", func(c *gin.Context) {
-		var req struct {
-			Name   string                 `json:"name"`
-			Param  types.ConnectionConfig `json:"param"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Connection().SaveConnection(req.Name, req.Param))
-	})
-
-	g.POST("/save-sorted", func(c *gin.Context) {
-		var req struct {
-			Conns []types.Connection `json:"conns"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Connection().SaveSortedConnection(req.Conns))
-	})
-
-	g.POST("/test", func(c *gin.Context) {
-		var param types.ConnectionConfig
-		if err := c.ShouldBindJSON(&param); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Connection().TestConnection(param))
-	})
-
+	g.POST("/save", bindJSON(func(req saveConnectionReq) types.JSResp {
+		return conn.SaveConnection(req.Name, req.Param)
+	}))
+	g.POST("/save-sorted", bindJSON(func(req saveSortedConnectionReq) types.JSResp {
+		return conn.SaveSortedConnection(req.Conns)
+	}))
+	g.POST("/test", bindJSON(conn.TestConnection))
 	g.DELETE("/delete", func(c *gin.Context) {
-		name := c.Query("name")
-		c.JSON(http.StatusOK, services.Connection().DeleteConnection(name))
+		c.JSON(http.StatusOK, conn.DeleteConnection(c.Query("name")))
 	})
+	g.POST("/batch-delete", bindJSON(func(req batchSelectReq) types.JSResp {
+		return conn.DeleteConnections(req.Names, req.Groups)
+	}))
 
-	g.POST("/batch-delete", func(c *gin.Context) {
-		var req struct {
-			Names  []string `json:"names"`
-			Groups []string `json:"groups"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Connection().DeleteConnections(req.Names, req.Groups))
-	})
-
-	g.POST("/group/create", func(c *gin.Context) {
-		var req struct {
-			Name string `json:"name"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Connection().CreateGroup(req.Name))
-	})
-
-	g.POST("/group/rename", func(c *gin.Context) {
-		var req struct {
-			Name    string `json:"name"`
-			NewName string `json:"newName"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Connection().RenameGroup(req.Name, req.NewName))
-	})
-
+	g.POST("/group/create", bindJSON(func(req nameReq) types.JSResp {
+		return conn.CreateGroup(req.Name)
+	}))
+	g.POST("/group/rename", bindJSON(func(req renameGroupReq) types.JSResp {
+		return conn.RenameGroup(req.Name, req.NewName)
+	}))
 	g.DELETE("/group/delete", func(c *gin.Context) {
-		name := c.Query("name")
-		includeConn := c.Query("includeConn") == "true"
-		c.JSON(http.StatusOK, services.Connection().DeleteGroup(name, includeConn))
+		c.JSON(http.StatusOK, conn.DeleteGroup(c.Query("name"), c.Query("includeConn") == "true"))
 	})
 
-	g.POST("/save-last-db", func(c *gin.Context) {
-		var req struct {
-			Name string `json:"name"`
-			DB   int    `json:"db"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Connection().SaveLastDB(req.Name, req.DB))
-	})
+	g.POST("/save-last-db", bindJSON(func(req saveLastDBReq) types.JSResp {
+		return conn.SaveLastDB(req.Name, req.DB)
+	}))
+	g.POST("/save-refresh-interval", bindJSON(func(req saveRefreshIntervalReq) types.JSResp {
+		return conn.SaveRefreshInterval(req.Name, req.Interval)
+	}))
 
-	g.POST("/save-refresh-interval", func(c *gin.Context) {
-		var req struct {
-			Name     string `json:"name"`
-			Interval int    `json:"interval"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Connection().SaveRefreshInterval(req.Name, req.Interval))
-	})
-
-	g.POST("/export", func(c *gin.Context) {
-		c.JSON(http.StatusOK, services.Connection().ExportConnections())
-	})
-
-	g.POST("/import", func(c *gin.Context) {
-		c.JSON(http.StatusOK, services.Connection().ImportConnections())
-	})
+	g.POST("/export", handleCall(conn.ExportConnections))
+	g.POST("/import", handleCall(conn.ImportConnections))
 
 	// Web-specific: download connections as zip file
 	g.GET("/export-download", func(c *gin.Context) {
-		data, filename, err := services.Connection().ExportConnectionsToBytes()
+		data, filename, err := conn.ExportConnectionsToBytes()
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, types.JSResp{Msg: "export failed"})
 			return
 		}
-		c.Header("Content-Disposition", "attachment; filename="+filename)
-		c.Header("Content-Type", "application/zip")
-		c.Header("Content-Length", fmt.Sprintf("%d", len(data)))
-		c.Data(http.StatusOK, "application/zip", data)
+		writeZipDownload(c, filename, data)
 	})
 
 	// Web-specific: download selected connections as zip file
-	g.POST("/export-selected-download", func(c *gin.Context) {
-		var req struct {
-			Names  []string `json:"names"`
-			Groups []string `json:"groups"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		data, filename, err := services.Connection().ExportSelectedConnectionsToBytes(req.Names, req.Groups)
+	g.POST("/export-selected-download", bindJSONWithContext(func(c *gin.Context, req batchSelectReq) {
+		data, filename, err := conn.ExportSelectedConnectionsToBytes(req.Names, req.Groups)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, types.JSResp{Msg: err.Error()})
 			return
 		}
-		c.Header("Content-Disposition", "attachment; filename="+filename)
-		c.Header("Content-Type", "application/zip")
-		c.Header("Content-Length", fmt.Sprintf("%d", len(data)))
-		c.Data(http.StatusOK, "application/zip", data)
-	})
+		writeZipDownload(c, filename, data)
+	}))
 
 	// Web-specific: import connections from uploaded zip file
 	g.POST("/import-upload", func(c *gin.Context) {
@@ -188,27 +123,11 @@ func registerConnectionRoutes(rg *gin.RouterGroup) {
 			return
 		}
 
-		resp := services.Connection().ImportConnectionsFromBytes(data)
-		c.JSON(http.StatusOK, resp)
+		c.JSON(http.StatusOK, conn.ImportConnectionsFromBytes(data))
 	})
 
-	g.POST("/list-sentinel-masters", func(c *gin.Context) {
-		var param types.ConnectionConfig
-		if err := c.ShouldBindJSON(&param); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Connection().ListSentinelMasters(param))
-	})
-
-	g.POST("/parse-url", func(c *gin.Context) {
-		var req struct {
-			URL string `json:"url"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Connection().ParseConnectURL(req.URL))
-	})
+	g.POST("/list-sentinel-masters", bindJSON(conn.ListSentinelMasters))
+	g.POST("/parse-url", bindJSON(func(req parseURLReq) types.JSResp {
+		return conn.ParseConnectURL(req.URL)
+	}))
 }

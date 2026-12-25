@@ -3,46 +3,27 @@
 package api
 
 import (
-	"net/http"
 	"tinyrdm/backend/services"
 	"tinyrdm/backend/types"
 
 	"github.com/gin-gonic/gin"
 )
 
+type exportLogReq struct {
+	Logs []string `json:"logs"`
+}
+
 func registerMonitorRoutes(rg *gin.RouterGroup) {
 	g := rg.Group("/monitor")
+	monitor := services.Monitor()
 
-	g.POST("/start", func(c *gin.Context) {
-		var req struct {
-			Server string `json:"server"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Monitor().StartMonitor(req.Server))
-	})
-
-	g.POST("/stop", func(c *gin.Context) {
-		var req struct {
-			Server string `json:"server"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Monitor().StopMonitor(req.Server))
-	})
-
-	g.POST("/export-log", func(c *gin.Context) {
-		var req struct {
-			Logs []string `json:"logs"`
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
-			return
-		}
-		c.JSON(http.StatusOK, services.Monitor().ExportLog(req.Logs))
-	})
+	g.POST("/start", bindJSON(func(req serverReq) types.JSResp {
+		return monitor.StartMonitor(req.Server)
+	}))
+	g.POST("/stop", bindJSON(func(req serverReq) types.JSResp {
+		return monitor.StopMonitor(req.Server)
+	}))
+	g.POST("/export-log", bindJSON(func(req exportLogReq) types.JSResp {
+		return monitor.ExportLog(req.Logs)
+	}))
 }
