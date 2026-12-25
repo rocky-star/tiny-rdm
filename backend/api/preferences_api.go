@@ -47,6 +47,15 @@ func registerPreferencesRoutes(rg *gin.RouterGroup) {
 		c.JSON(http.StatusOK, services.Preferences().GetBuildInDecoder())
 	})
 
+	g.POST("/test-decoder", func(c *gin.Context) {
+		var param types.TestDecoderParam
+		if err := c.ShouldBindJSON(&param); err != nil {
+			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
+			return
+		}
+		c.JSON(http.StatusOK, services.Preferences().TestDecoder(param))
+	})
+
 	g.GET("/check-update", func(c *gin.Context) {
 		c.JSON(http.StatusOK, services.Preferences().CheckForUpdate())
 	})

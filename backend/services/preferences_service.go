@@ -1,7 +1,9 @@
 package services
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -13,7 +15,6 @@ import (
 	"tinyrdm/backend/types"
 	"tinyrdm/backend/utils/coll"
 	convutil "tinyrdm/backend/utils/convert"
-	sliceutil "tinyrdm/backend/utils/slice"
 
 	"github.com/adrg/sysfont"
 )
@@ -51,6 +52,7 @@ func (p *preferencesService) SetPreferences(pf types.Preferences) (resp types.JS
 		return
 	}
 
+	convutil.ClearAllDecoderCooldowns()
 	p.UpdateEnv()
 	resp.Success = true
 	return
@@ -205,21 +207,171 @@ func (p *preferencesService) GetScanSize() int {
 	return size
 }
 
+func toCmdConvert(d types.PreferencesDecoder) convutil.CmdConvert {
+	return convutil.CmdConvert{
+		Name:          d.Name,
+		Disabled:      !d.Enable,
+		Auto:          d.Auto,
+		Protocol:      d.Protocol,
+		TimeoutSec:    d.TimeoutSec,
+		MaxOutputMiB:  d.MaxOutputMiB,
+		DecodePath:    d.DecodePath,
+		DecodeWorkDir: d.DecodeWorkDir,
+		DecodeArgs:    d.DecodeArgs,
+		EncodePath:    d.EncodePath,
+		EncodeWorkDir: d.EncodeWorkDir,
+		EncodeArgs:    d.EncodeArgs,
+	}
+}
+
+// ResolveUnifiedDecoders merges decoder_rules, built-in decoders, and external decoders into a unified priority list.
+func ResolveUnifiedDecoders(data types.Preferences) []convutil.CmdConvert {
+	builtinByKey := make(map[string]string, len(convutil.DefaultBuiltInDecoderOrder))
+	for _, name := range convutil.DefaultBuiltInDecoderOrder {
+		builtinByKey[strings.ToLower(name)] = name
+	}
+
+	customByKey := make(map[string]types.PreferencesDecoder, len(data.Decoder))
+	for _, d := range data.Decoder {
+		key := strings.ToLower(strings.TrimSpace(d.Name))
+		if key != "" {
+			customByKey[key] = d
+		}
+	}
+
+	seen := make(map[string]bool, len(convutil.DefaultBuiltInDecoderOrder)+len(data.Decoder))
+	result := make([]convutil.CmdConvert, 0, len(convutil.DefaultBuiltInDecoderOrder)+len(data.Decoder))
+
+	// 1. Follow saved unified rule order first
+	for _, rule := range data.DecoderRules {
+		key := strings.ToLower(strings.TrimSpace(rule.Name))
+		if key == "" || seen[key] {
+			continue
+		}
+		if d, ok := customByKey[key]; ok {
+			cmd := toCmdConvert(d)
+			cmd.Disabled = !rule.Enable
+			cmd.Auto = rule.Auto
+			result = append(result, cmd)
+			seen[key] = true
+			continue
+		}
+		if builtinName, ok := builtinByKey[key]; ok {
+			result = append(result, convutil.CmdConvert{
+				Name:     builtinName,
+				BuiltIn:  true,
+				Disabled: !rule.Enable,
+				Auto:     rule.Auto,
+			})
+			seen[key] = true
+		}
+	}
+
+	// 2. Append built-in decoders missing from decoder_rules in default order
+	for _, name := range convutil.DefaultBuiltInDecoderOrder {
+		key := strings.ToLower(name)
+		if seen[key] {
+			continue
+		}
+		result = append(result, convutil.CmdConvert{
+			Name:     name,
+			BuiltIn:  true,
+			Disabled: false,
+			Auto:     convutil.DefaultBuiltInAutoDetect(name),
+		})
+		seen[key] = true
+	}
+
+	// 3. Append external decoders missing from decoder_rules (e.g. upgraded from legacy preferences.yaml)
+	for _, d := range data.Decoder {
+		key := strings.ToLower(strings.TrimSpace(d.Name))
+		if key == "" || seen[key] {
+			continue
+		}
+		result = append(result, toCmdConvert(d))
+		seen[key] = true
+	}
+
+	return result
+}
+
 func (p *preferencesService) GetDecoder() []convutil.CmdConvert {
-	data := p.pref.GetPreferences()
-	return sliceutil.FilterMap(data.Decoder, func(i int) (convutil.CmdConvert, bool) {
-		//if !data.Decoder[i].Enable {
-		//	return convutil.CmdConvert{}, false
-		//}
-		return convutil.CmdConvert{
-			Name:       data.Decoder[i].Name,
-			Auto:       data.Decoder[i].Auto,
-			DecodePath: data.Decoder[i].DecodePath,
-			DecodeArgs: data.Decoder[i].DecodeArgs,
-			EncodePath: data.Decoder[i].EncodePath,
-			EncodeArgs: data.Decoder[i].EncodeArgs,
-		}, true
-	})
+	return ResolveUnifiedDecoders(p.pref.GetPreferences())
+}
+
+type testDecoderStepResult struct {
+	OK           bool   `json:"ok"`
+	ExitCode     int    `json:"exitCode"`
+	OutputBase64 string `json:"outputBase64"`
+	OutputText   string `json:"outputText,omitempty"`
+	Stderr       string `json:"stderr"`
+	ErrKind      string `json:"errKind,omitempty"`
+	ErrMsg       string `json:"errMsg,omitempty"`
+	DurationMs   int64  `json:"durationMs"`
+}
+
+func toTestStepResult(res convutil.ExecResult, includeText bool) testDecoderStepResult {
+	step := testDecoderStepResult{
+		OK:           res.Status == convutil.ExecStatusOK,
+		ExitCode:     res.ExitCode,
+		OutputBase64: res.OutputBase64,
+		Stderr:       res.Stderr,
+		ErrKind:      res.ErrKind,
+		ErrMsg:       res.ErrMsg,
+		DurationMs:   res.DurationMs,
+	}
+	if includeText && step.OK {
+		step.OutputText = res.Output
+	}
+	return step
+}
+
+// TestDecoder tests an unsaved or saved custom decoder configuration in "decode" or "roundtrip" mode.
+func (p *preferencesService) TestDecoder(param types.TestDecoderParam) (resp types.JSResp) {
+	if strings.TrimSpace(param.Decoder.DecodePath) == "" {
+		resp.Msg = "decoder executable path is required"
+		return
+	}
+
+	inputBytes, err := convutil.DecodeStrictStdBase64([]byte(param.InputBase64), 0)
+	if err != nil {
+		resp.Msg = "test input is not valid standard Base64"
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(param.Mode))
+	if mode != "roundtrip" {
+		mode = "decode"
+	}
+
+	cmdConv := toCmdConvert(param.Decoder)
+	decodeRes := cmdConv.DecodeWithContext(context.Background(), string(inputBytes), false)
+	decodeStep := toTestStepResult(decodeRes, true)
+
+	data := map[string]any{
+		"mode":   mode,
+		"decode": decodeStep,
+	}
+
+	if decodeStep.OK {
+		convutil.ClearDecoderCooldown(cmdConv.CooldownKey())
+	}
+
+	if mode == "roundtrip" && decodeStep.OK {
+		encodeRes := cmdConv.EncodeWithContext(context.Background(), decodeRes.Output)
+		encodeStep := toTestStepResult(encodeRes, false)
+		data["encode"] = encodeStep
+		if encodeStep.OK {
+			data["matched"] = bytes.Equal([]byte(encodeRes.Output), inputBytes)
+			data["expectedBase64"] = base64.StdEncoding.EncodeToString(inputBytes)
+		} else {
+			data["matched"] = false
+		}
+	}
+
+	resp.Success = true
+	resp.Data = data
+	return
 }
 
 type sponsorItem struct {

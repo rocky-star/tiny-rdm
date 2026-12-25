@@ -3,11 +3,12 @@ package types
 import "tinyrdm/backend/consts"
 
 type Preferences struct {
-	Behavior PreferencesBehavior  `json:"behavior" yaml:"behavior"`
-	General  PreferencesGeneral   `json:"general" yaml:"general"`
-	Editor   PreferencesEditor    `json:"editor" yaml:"editor"`
-	Cli      PreferencesCli       `json:"cli" yaml:"cli"`
-	Decoder  []PreferencesDecoder `json:"decoder" yaml:"decoder,omitempty"`
+	Behavior     PreferencesBehavior      `json:"behavior" yaml:"behavior"`
+	General      PreferencesGeneral       `json:"general" yaml:"general"`
+	Editor       PreferencesEditor        `json:"editor" yaml:"editor"`
+	Cli          PreferencesCli           `json:"cli" yaml:"cli"`
+	Decoder      []PreferencesDecoder     `json:"decoder" yaml:"decoder,omitempty"`
+	DecoderRules []PreferencesDecoderRule `json:"decoderRules" yaml:"decoder_rules,omitempty"`
 }
 
 func NewPreferences() Preferences {
@@ -38,7 +39,8 @@ func NewPreferences() Preferences {
 			FontSize:    consts.DEFAULT_FONT_SIZE,
 			CursorStyle: "block",
 		},
-		Decoder: []PreferencesDecoder{},
+		Decoder:      []PreferencesDecoder{},
+		DecoderRules: []PreferencesDecoderRule{},
 	}
 }
 
@@ -85,11 +87,28 @@ type PreferencesCli struct {
 }
 
 type PreferencesDecoder struct {
-	Name       string   `json:"name" yaml:"name"`
-	Enable     bool     `json:"enable" yaml:"enable"`
-	Auto       bool     `json:"auto" yaml:"auto"`
-	DecodePath string   `json:"decodePath" yaml:"decode_path"`
-	DecodeArgs []string `json:"decodeArgs" yaml:"decode_args,omitempty"`
-	EncodePath string   `json:"encodePath" yaml:"encode_path"`
-	EncodeArgs []string `json:"encodeArgs" yaml:"encode_args,omitempty"`
+	Name          string   `json:"name" yaml:"name"`
+	Enable        bool     `json:"enable" yaml:"enable"`
+	Auto          bool     `json:"auto" yaml:"auto"`
+	Protocol      string   `json:"protocol" yaml:"protocol,omitempty"`
+	TimeoutSec    int      `json:"timeoutSec" yaml:"timeout_sec,omitempty"`
+	MaxOutputMiB  int      `json:"maxOutputMiB" yaml:"max_output_mib,omitempty"`
+	DecodePath    string   `json:"decodePath" yaml:"decode_path"`
+	DecodeWorkDir string   `json:"decodeWorkDir" yaml:"decode_work_dir,omitempty"`
+	DecodeArgs    []string `json:"decodeArgs" yaml:"decode_args,omitempty"`
+	EncodePath    string   `json:"encodePath" yaml:"encode_path"`
+	EncodeWorkDir string   `json:"encodeWorkDir" yaml:"encode_work_dir,omitempty"`
+	EncodeArgs    []string `json:"encodeArgs" yaml:"encode_args,omitempty"`
+}
+
+type PreferencesDecoderRule struct {
+	Name   string `json:"name" yaml:"name"`
+	Enable bool   `json:"enable" yaml:"enable"`
+	Auto   bool   `json:"auto" yaml:"auto"`
+}
+
+type TestDecoderParam struct {
+	Decoder     PreferencesDecoder `json:"decoder"`
+	InputBase64 string             `json:"inputBase64"`
+	Mode        string             `json:"mode"` // "decode" | "roundtrip"
 }

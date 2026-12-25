@@ -39,6 +39,11 @@ func OpenFileDialog(ctx context.Context, opts OpenDialogOptions) (string, error)
 	return runtime.OpenFileDialog(ctx, opts)
 }
 
+// OpenDirectoryDialog opens a native directory dialog (Wails desktop)
+func OpenDirectoryDialog(ctx context.Context, opts OpenDialogOptions) (string, error) {
+	return runtime.OpenDirectoryDialog(ctx, opts)
+}
+
 // SaveFileDialog opens a native save dialog (Wails desktop)
 func SaveFileDialog(ctx context.Context, opts SaveDialogOptions) (string, error) {
 	return runtime.SaveFileDialog(ctx, opts)

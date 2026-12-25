@@ -241,6 +241,10 @@ export function ConvertValue(value, decode, format) {
     return post('/browser/convert-value', { value, decode, format })
 }
 
+export function ConvertValueWithSession(value, decode, format, sessionKey) {
+    return post('/browser/convert-value', { value, decode, format, sessionKey })
+}
+
 export function SetKeyValue(param) {
     return post('/browser/set-key-value', param)
 }
@@ -434,6 +438,10 @@ export function GetBuildInDecoder() {
     return get('/preferences/buildin-decoder')
 }
 
+export function TestDecoder(param) {
+    return post('/preferences/test-decoder', param)
+}
+
 export function GetAppVersion() {
     return get('/preferences/version')
 }
@@ -483,6 +491,10 @@ export async function SelectFile(title, ext) {
         input.addEventListener('cancel', () => resolve({ success: false, msg: '' }))
         input.click()
     })
+}
+
+export async function SelectDirectory() {
+    return { success: false, msg: '' }
 }
 
 export async function SaveFile(title, defaultName, ext) {

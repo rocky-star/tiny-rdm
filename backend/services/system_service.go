@@ -94,6 +94,27 @@ func (s *systemService) SelectFile(title string, extensions []string) (resp type
 	return
 }
 
+// SelectDirectory open directory dialog to select a folder
+func (s *systemService) SelectDirectory(title string) (resp types.JSResp) {
+	if !IsDesktop() {
+		return
+	}
+
+	dirpath, err := OpenDirectoryDialog(s.ctx, OpenDialogOptions{
+		Title:           title,
+		ShowHiddenFiles: true,
+	})
+	if err != nil {
+		resp.Msg = err.Error()
+		return
+	}
+	resp.Success = true
+	resp.Data = map[string]any{
+		"path": dirpath,
+	}
+	return
+}
+
 // SaveFile open file dialog to save a file
 func (s *systemService) SaveFile(title string, defaultName string, extensions []string) (resp types.JSResp) {
 	if !IsDesktop() {

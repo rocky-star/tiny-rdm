@@ -65,7 +65,7 @@ const viewLanguage = computed(() => {
 })
 
 const viewAs = reactive({
-    value: '',
+    value: null,
     format: '',
     decode: '',
 })
@@ -74,11 +74,11 @@ const editingContent = ref('')
 const resetKey = ref('')
 
 const enableSave = computed(() => {
-    return editingContent.value !== viewAs.value && !props.loading
+    return editingContent.value !== (viewAs.value ?? '') && !props.loading
 })
 
 const displayValue = computed(() => {
-    return viewAs.value || decodeRedisKey(props.value) || ''
+    return viewAs.value !== null ? viewAs.value : decodeRedisKey(props.value) || ''
 })
 
 const showMemoryUsage = computed(() => {
@@ -95,25 +95,40 @@ watch(
 )
 
 const converting = ref(false)
+let convertSeq = 0
+const sessionKey = `string:${Math.random().toString(36).slice(2)}`
+
 const onFormatChanged = async (decode = '', format = '') => {
+    const seq = ++convertSeq
     try {
         converting.value = true
         const {
             value,
             decode: retDecode,
             format: retFormat,
+            decodeError,
+            canceled,
         } = await browserStore.convertValue({
             value: props.value,
             decode: decode || props.decode,
             format: format || props.format,
+            sessionKey,
         })
+        if (seq !== convertSeq || canceled) {
+            return
+        }
+        if (decodeError) {
+            $message.error(decodeError)
+        }
         editingContent.value = viewAs.value = value
         viewAs.decode = decode || retDecode
         viewAs.format = format || retFormat
         browserStore.setSelectedFormat(props.name, props.keyPath, props.db, viewAs.format, viewAs.decode)
         resetKey.value = Date.now().toString()
     } finally {
-        converting.value = false
+        if (seq === convertSeq) {
+            converting.value = false
+        }
     }
 }
 
@@ -163,7 +178,9 @@ const onSave = async () => {
 
 defineExpose({
     reset: () => {
-        viewAs.value = ''
+        convertSeq++
+        converting.value = false
+        viewAs.value = null
         viewAs.decode = ''
         viewAs.format = ''
         editingContent.value = ''

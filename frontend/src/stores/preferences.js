@@ -9,7 +9,9 @@ import {
     GetPreferences,
     RestorePreferences,
     SetPreferences,
+    TestDecoder,
 } from 'wailsjs/go/services/preferencesService.js'
+import { decodeTypes } from '@/consts/value_view_type.js'
 import { BrowserOpenURL } from 'wailsjs/runtime/runtime.js'
 import { i18nGlobal } from '@/utils/i18n.js'
 import { enUS, NButton, NSpace, useOsTheme, zhCN } from 'naive-ui'
@@ -17,6 +19,20 @@ import { h, nextTick } from 'vue'
 import { compareVersion } from '@/utils/version.js'
 import { typesIconStyle } from '@/consts/support_redis_type.js'
 import { TextAlignType } from '@/consts/text_align_type.js'
+
+const DEFAULT_BUILTIN_DECODERS = [
+    decodeTypes.BASE64,
+    decodeTypes.GZIP,
+    decodeTypes.DEFLATE,
+    decodeTypes.ZSTD,
+    decodeTypes.LZ4,
+    decodeTypes.BROTLI,
+    decodeTypes.MSGPACK,
+    decodeTypes.PHP,
+    decodeTypes.PICKLE,
+]
+
+const defaultBuiltInAuto = (name) => name !== decodeTypes.DEFLATE && name !== decodeTypes.BROTLI
 
 const osTheme = useOsTheme()
 const usePreferencesStore = defineStore('preferences', {
@@ -74,6 +90,7 @@ const usePreferencesStore = defineStore('preferences', {
         },
         buildInDecoder: [],
         decoder: [],
+        decoderRules: [],
         lastPref: {},
         fontList: [],
         appVersion: '',
@@ -295,6 +312,92 @@ const usePreferencesStore = defineStore('preferences', {
         entryTextAlign() {
             return get(this.editor, 'entryTextAlign', TextAlignType.Center)
         },
+
+        unifiedDecoders() {
+            const availableBuiltins = new Set(this.buildInDecoder || [])
+            const builtinByKey = new Map()
+            for (const name of DEFAULT_BUILTIN_DECODERS) {
+                builtinByKey.set(name.toLowerCase(), name)
+            }
+
+            const customByKey = new Map()
+            for (const d of this.decoder || []) {
+                const key = (d.name || '').trim().toLowerCase()
+                if (key) {
+                    customByKey.set(key, d)
+                }
+            }
+
+            const seen = new Set()
+            const list = []
+
+            // 1. Saved unified order in decoderRules
+            for (const rule of this.decoderRules || []) {
+                const key = (rule.name || '').trim().toLowerCase()
+                if (!key || seen.has(key)) {
+                    continue
+                }
+                if (customByKey.has(key)) {
+                    const d = customByKey.get(key)
+                    list.push({
+                        ...d,
+                        builtin: false,
+                        available: true,
+                        enable: rule.enable !== false,
+                        auto: rule.auto !== false,
+                        protocol: d.protocol || 'argv',
+                    })
+                    seen.add(key)
+                    continue
+                }
+                if (builtinByKey.has(key)) {
+                    const name = builtinByKey.get(key)
+                    list.push({
+                        name,
+                        builtin: true,
+                        available: availableBuiltins.size === 0 || availableBuiltins.has(name),
+                        enable: rule.enable !== false,
+                        auto: rule.auto !== false,
+                    })
+                    seen.add(key)
+                }
+            }
+
+            // 2. Missing built-in decoders in default order
+            for (const name of DEFAULT_BUILTIN_DECODERS) {
+                const key = name.toLowerCase()
+                if (seen.has(key)) {
+                    continue
+                }
+                list.push({
+                    name,
+                    builtin: true,
+                    available: availableBuiltins.size === 0 || availableBuiltins.has(name),
+                    enable: true,
+                    auto: defaultBuiltInAuto(name),
+                })
+                seen.add(key)
+            }
+
+            // 3. Missing external decoders (e.g. legacy preferences.yaml)
+            for (const d of this.decoder || []) {
+                const key = (d.name || '').trim().toLowerCase()
+                if (!key || seen.has(key)) {
+                    continue
+                }
+                list.push({
+                    ...d,
+                    builtin: false,
+                    available: true,
+                    enable: d.enable !== false,
+                    auto: d.auto !== false,
+                    protocol: d.protocol || 'argv',
+                })
+                seen.add(key)
+            }
+
+            return list
+        },
     },
     actions: {
         _applyPreferences(data) {
@@ -379,7 +482,7 @@ const usePreferencesStore = defineStore('preferences', {
          * @returns {Promise<boolean>}
          */
         async savePreferences() {
-            const pf = pick(this, ['behavior', 'general', 'editor', 'cli', 'decoder'])
+            const pf = pick(this, ['behavior', 'general', 'editor', 'cli', 'decoder', 'decoderRules'])
             const { success } = await SetPreferences(pf)
             return success === true
         },
@@ -408,65 +511,217 @@ const usePreferencesStore = defineStore('preferences', {
             return false
         },
 
+        isDecoderNameConflict(name, excludeName = '') {
+            const target = (name || '').trim().toLowerCase()
+            const exclude = (excludeName || '').trim().toLowerCase()
+            if (!target) {
+                return true
+            }
+            const builtinNames = Object.values(decodeTypes).map((v) => String(v).toLowerCase())
+            if (builtinNames.includes(target)) {
+                return true
+            }
+            return some(this.decoder || [], (d) => {
+                const existing = (d.name || '').trim().toLowerCase()
+                if (exclude && existing === exclude) {
+                    return false
+                }
+                return existing === target
+            })
+        },
+
         /**
          * add a new custom decoder
-         * @param {string} name
-         * @param {boolean} enable
-         * @param {boolean} auto
-         * @param {string} encodePath
-         * @param {string[]} encodeArgs
-         * @param {string} decodePath
-         * @param {string[]} decodeArgs
+         * @param {object} param
+         * @return {boolean}
          */
-        addCustomDecoder({ name, enable = true, auto = true, encodePath, encodeArgs, decodePath, decodeArgs }) {
-            if (some(this.decoder, { name })) {
+        _ensureDecoderRules() {
+            this.decoderRules = this.unifiedDecoders.map((item) => ({
+                name: item.name,
+                enable: item.enable !== false,
+                auto: item.auto !== false,
+            }))
+        },
+
+        _syncExternalOrderFromRules() {
+            if (!Array.isArray(this.decoder) || this.decoder.length <= 1) {
+                return
+            }
+            const orderMap = new Map()
+            ;(this.decoderRules || []).forEach((r, i) => {
+                orderMap.set((r.name || '').trim().toLowerCase(), i)
+            })
+            this.decoder.sort((a, b) => {
+                const ia = orderMap.get((a.name || '').trim().toLowerCase()) ?? Number.MAX_SAFE_INTEGER
+                const ib = orderMap.get((b.name || '').trim().toLowerCase()) ?? Number.MAX_SAFE_INTEGER
+                return ia - ib
+            })
+        },
+
+        addCustomDecoder({
+            name,
+            enable = true,
+            auto = true,
+            protocol = 'stdin',
+            timeoutSec = 10,
+            maxOutputMiB = 64,
+            encodePath = '',
+            encodeWorkDir = '',
+            encodeArgs = [],
+            decodePath = '',
+            decodeWorkDir = '',
+            decodeArgs = [],
+        }) {
+            const cleanName = (name || '').trim()
+            if (!cleanName || this.isDecoderNameConflict(cleanName)) {
                 return false
             }
+            this._ensureDecoderRules()
             this.decoder = this.decoder || []
-            this.decoder.push({ name, enable, auto, encodePath, encodeArgs, decodePath, decodeArgs })
+            this.decoder.push({
+                name: cleanName,
+                enable: enable !== false,
+                auto: auto !== false,
+                protocol: protocol || 'stdin',
+                timeoutSec: timeoutSec || 10,
+                maxOutputMiB: maxOutputMiB || 64,
+                encodePath: encodePath || '',
+                encodeWorkDir: encodeWorkDir || '',
+                encodeArgs: encodeArgs || [],
+                decodePath: decodePath || '',
+                decodeWorkDir: decodeWorkDir || '',
+                decodeArgs: decodeArgs || [],
+            })
+            this.decoderRules.push({
+                name: cleanName,
+                enable: enable !== false,
+                auto: auto !== false,
+            })
             return true
         },
 
         /**
          * update an existing custom decoder
-         * @param {string} newName
-         * @param {boolean} enable
-         * @param {boolean} auto
-         * @param {string} name
-         * @param {string} encodePath
-         * @param {string[]} encodeArgs
-         * @param {string} decodePath
-         * @param {string[]} decodeArgs
+         * @param {object} param
+         * @return {boolean}
          */
         updateCustomDecoder({
             newName,
             enable = true,
             auto = true,
+            protocol = 'argv',
+            timeoutSec = 10,
+            maxOutputMiB = 64,
             name,
-            encodePath,
-            encodeArgs,
-            decodePath,
-            decodeArgs,
+            encodePath = '',
+            encodeWorkDir = '',
+            encodeArgs = [],
+            decodePath = '',
+            decodeWorkDir = '',
+            decodeArgs = [],
         }) {
             const idx = findIndex(this.decoder, { name })
             if (idx === -1) {
                 return false
             }
-            // conflicted
-            if (newName !== name && some(this.decoder, { name: newName })) {
+            const cleanNewName = (newName || name || '').trim()
+            if (!cleanNewName || this.isDecoderNameConflict(cleanNewName, name)) {
                 return false
             }
 
             let selDecoder = this.decoder[idx]
-            selDecoder.name = newName || name
-            selDecoder.enable = enable
-            selDecoder.auto = auto
-            selDecoder.encodePath = encodePath
-            selDecoder.encodeArgs = encodeArgs
-            selDecoder.decodePath = decodePath
-            selDecoder.decodeArgs = decodeArgs
+            selDecoder.name = cleanNewName
+            selDecoder.enable = enable !== false
+            selDecoder.auto = auto !== false
+            selDecoder.protocol = protocol || 'argv'
+            selDecoder.timeoutSec = timeoutSec || 10
+            selDecoder.maxOutputMiB = maxOutputMiB || 64
+            selDecoder.encodePath = encodePath || ''
+            selDecoder.encodeWorkDir = encodeWorkDir || ''
+            selDecoder.encodeArgs = encodeArgs || []
+            selDecoder.decodePath = decodePath || ''
+            selDecoder.decodeWorkDir = decodeWorkDir || ''
+            selDecoder.decodeArgs = decodeArgs || []
             this.decoder[idx] = selDecoder
+
+            if (Array.isArray(this.decoderRules) && this.decoderRules.length > 0) {
+                const ruleIdx = findIndex(
+                    this.decoderRules,
+                    (r) => (r.name || '').trim().toLowerCase() === (name || '').trim().toLowerCase(),
+                )
+                if (ruleIdx !== -1) {
+                    this.decoderRules[ruleIdx] = {
+                        name: cleanNewName,
+                        enable: enable !== false,
+                        auto: auto !== false,
+                    }
+                }
+            }
             return true
+        },
+
+        /**
+         * update enable/auto flags for any built-in or external decoder
+         * @param {string} name
+         * @param {{enable?: boolean, auto?: boolean}} flags
+         */
+        updateDecoderRuleFlags(name, flags = {}) {
+            this._ensureDecoderRules()
+            const targetKey = (name || '').trim().toLowerCase()
+            const ruleIdx = findIndex(
+                this.decoderRules,
+                (r) => (r.name || '').trim().toLowerCase() === targetKey,
+            )
+            if (ruleIdx === -1) {
+                return false
+            }
+            if (typeof flags.enable === 'boolean') {
+                this.decoderRules[ruleIdx].enable = flags.enable
+            }
+            if (typeof flags.auto === 'boolean') {
+                this.decoderRules[ruleIdx].auto = flags.auto
+            }
+            // Keep external decoder item flags in sync for backward compatibility
+            const extIdx = findIndex(this.decoder || [], (d) => (d.name || '').trim().toLowerCase() === targetKey)
+            if (extIdx !== -1) {
+                if (typeof flags.enable === 'boolean') {
+                    this.decoder[extIdx].enable = flags.enable
+                }
+                if (typeof flags.auto === 'boolean') {
+                    this.decoder[extIdx].auto = flags.auto
+                }
+            }
+            return true
+        },
+
+        /**
+         * reorder any built-in or external decoder in unified priority list
+         * @param {number} fromIndex
+         * @param {number} toIndex
+         */
+        moveDecoderRule(fromIndex, toIndex) {
+            this._ensureDecoderRules()
+            if (
+                fromIndex === toIndex ||
+                fromIndex < 0 ||
+                fromIndex >= this.decoderRules.length ||
+                toIndex < 0 ||
+                toIndex >= this.decoderRules.length
+            ) {
+                return false
+            }
+            const [item] = this.decoderRules.splice(fromIndex, 1)
+            this.decoderRules.splice(toIndex, 0, item)
+            this._syncExternalOrderFromRules()
+            return true
+        },
+
+        /**
+         * test an unsaved or saved decoder configuration
+         * @param {{decoder: object, inputBase64: string, mode: string}} param
+         */
+        async testCustomDecoder(param) {
+            return await TestDecoder(param)
         },
 
         /**
@@ -480,6 +735,16 @@ const usePreferencesStore = defineStore('preferences', {
                 return false
             }
             this.decoder.splice(idx, 1)
+            if (Array.isArray(this.decoderRules)) {
+                const targetKey = (name || '').trim().toLowerCase()
+                const ruleIdx = findIndex(
+                    this.decoderRules,
+                    (r) => (r.name || '').trim().toLowerCase() === targetKey,
+                )
+                if (ruleIdx !== -1) {
+                    this.decoderRules.splice(ruleIdx, 1)
+                }
+            }
             return true
         },
 

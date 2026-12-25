@@ -97,10 +97,16 @@ const useDialogStore = defineStore('dialog', {
         decodeDialogVisible: false,
         decodeParam: {
             name: '',
+            enable: true,
             auto: true,
+            protocol: 'stdin',
+            timeoutSec: 10,
+            maxOutputMiB: 64,
             decodePath: '',
+            decodeWorkDir: '',
             decodeArgs: [],
             encodePath: '',
+            encodeWorkDir: '',
             encodeArgs: [],
         },
 
@@ -349,18 +355,31 @@ const useDialogStore = defineStore('dialog', {
          */
         openDecoderDialog({
             name = '',
+            enable = true,
             auto = true,
+            protocol = '',
+            timeoutSec = 10,
+            maxOutputMiB = 64,
             decodePath = '',
+            decodeWorkDir = '',
             decodeArgs = [],
             encodePath = '',
+            encodeWorkDir = '',
             encodeArgs = [],
         } = {}) {
             this.decodeDialogVisible = true
             this.decodeParam.name = name
+            this.decodeParam.enable = enable !== false
             this.decodeParam.auto = auto !== false
+            // Existing legacy decoders without protocol field default to 'argv'; new decoders default to 'stdin'
+            this.decodeParam.protocol = protocol || (name ? 'argv' : 'stdin')
+            this.decodeParam.timeoutSec = timeoutSec || 10
+            this.decodeParam.maxOutputMiB = maxOutputMiB || 64
             this.decodeParam.decodePath = decodePath
+            this.decodeParam.decodeWorkDir = decodeWorkDir || ''
             this.decodeParam.decodeArgs = decodeArgs || []
             this.decodeParam.encodePath = encodePath
+            this.decodeParam.encodeWorkDir = encodeWorkDir || ''
             this.decodeParam.encodeArgs = encodeArgs || []
         },
 

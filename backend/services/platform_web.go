@@ -88,6 +88,11 @@ func OpenFileDialog(ctx context.Context, opts OpenDialogOptions) (string, error)
 	return "", nil
 }
 
+// OpenDirectoryDialog is a no-op in web mode
+func OpenDirectoryDialog(ctx context.Context, opts OpenDialogOptions) (string, error) {
+	return "", nil
+}
+
 // SaveFileDialog is a no-op in web mode
 func SaveFileDialog(ctx context.Context, opts SaveDialogOptions) (string, error) {
 	return "", nil

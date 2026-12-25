@@ -8,11 +8,11 @@ import { typesIconStyle } from '@/consts/support_redis_type.js'
 import Help from '@/components/icons/Help.vue'
 import Delete from '@/components/icons/Delete.vue'
 import IconButton from '@/components/common/IconButton.vue'
-import { NButton, NEllipsis, NIcon, NSpace, NTooltip } from 'naive-ui'
+import { NButton, NEllipsis, NIcon, NSpace, NSwitch, NTag, NTooltip } from 'naive-ui'
 import Edit from '@/components/icons/Edit.vue'
-import { joinCommand } from '@/utils/decoder_cmd.js'
+import Down from '@/components/icons/Down.vue'
+import Up from '@/components/icons/Up.vue'
 import AddLink from '@/components/icons/AddLink.vue'
-import Checked from '@/components/icons/Checked.vue'
 import { BrowserOpenURL } from 'wailsjs/runtime/runtime.js'
 
 const prefStore = usePreferencesStore()
@@ -28,11 +28,15 @@ const initPreferences = async () => {
         loading.value = true
         tab.value = dialogStore.preferencesTag || 'general'
         await prefStore.loadPreferences()
+        if (!prefStore.buildInDecoder || prefStore.buildInDecoder.length === 0) {
+            await prefStore.loadBuildInDecoder()
+        }
         prevPreferences.value = {
             general: prefStore.general,
             editor: prefStore.editor,
             cli: prefStore.cli,
             decoder: prefStore.decoder,
+            decoderRules: prefStore.decoderRules,
         }
     } finally {
         loading.value = false
@@ -53,94 +57,213 @@ const keyOptions = computed(() => {
     return sortBy(opts, (o) => o.value)
 })
 
+const dragDecoderIndex = ref(-1)
+const dragOverDecoderIndex = ref(-1)
+
 const decoderList = computed(() => {
-    const decoder = prefStore.decoder || []
     const list = []
-    for (const d of decoder) {
-        // decode command
+    for (const d of prefStore.unifiedDecoders || []) {
         list.push({
             name: d.name,
-            auto: d.auto,
-            decodeCmd: joinCommand(d.decodePath, d.decodeArgs),
-            encodeCmd: joinCommand(d.encodePath, d.encodeArgs),
+            builtin: !!d.builtin,
+            available: d.available !== false,
+            enable: d.enable !== false,
+            auto: d.auto !== false,
         })
     }
     return list
 })
 
+const decoderRowProps = (row, index) => {
+    return {
+        draggable: true,
+        class: [
+            'decoder-draggable-row',
+            dragDecoderIndex.value === index ? 'is-dragging' : '',
+            dragOverDecoderIndex.value === index && dragDecoderIndex.value !== index ? 'is-drag-over' : '',
+        ].join(' '),
+        onDragstart: (e) => {
+            dragDecoderIndex.value = index
+            if (e.dataTransfer) {
+                e.dataTransfer.effectAllowed = 'move'
+                e.dataTransfer.setData('text/plain', String(index))
+            }
+        },
+        onDragover: (e) => {
+            e.preventDefault()
+            if (e.dataTransfer) {
+                e.dataTransfer.dropEffect = 'move'
+            }
+            if (dragOverDecoderIndex.value !== index) {
+                dragOverDecoderIndex.value = index
+            }
+        },
+        onDragleave: () => {
+            if (dragOverDecoderIndex.value === index) {
+                dragOverDecoderIndex.value = -1
+            }
+        },
+        onDrop: (e) => {
+            e.preventDefault()
+            const from = dragDecoderIndex.value
+            dragDecoderIndex.value = -1
+            dragOverDecoderIndex.value = -1
+            if (from !== -1 && from !== index) {
+                prefStore.moveDecoderRule(from, index)
+            }
+        },
+        onDragend: () => {
+            dragDecoderIndex.value = -1
+            dragOverDecoderIndex.value = -1
+        },
+    }
+}
+
 const decoderColumns = computed(() => {
+    const total = decoderList.value.length
     return [
         {
             key: 'name',
             title: () => i18n.t('preferences.decoder.decoder_name'),
-            width: 120,
-            align: 'center',
-            titleAlign: 'center',
-        },
-        {
-            key: 'cmd',
-            title: () => i18n.t('preferences.decoder.cmd_preview'),
-            titleAlign: 'center',
-            render: ({ decodeCmd, encodeCmd }, index) => {
-                return h(NSpace, { vertical: true, wrapItem: false, wrap: false, justify: 'center', size: 15 }, () => [
-                    h(NEllipsis, {}, { default: () => decodeCmd, tooltip: () => decodeCmd + '\n\n' + encodeCmd }),
-                    h(NEllipsis, {}, { default: () => encodeCmd, tooltip: () => decodeCmd + '\n\n' + encodeCmd }),
-                ])
+            align: 'left',
+            titleAlign: 'left',
+            render: ({ name, builtin, available }) => {
+                const dragHandle = h(
+                    'svg',
+                    {
+                        class: 'drag-handle',
+                        width: 10,
+                        height: 14,
+                        viewBox: '0 0 10 14',
+                        fill: 'currentColor',
+                    },
+                    [
+                        h('circle', { cx: 3, cy: 3, r: 1.15 }),
+                        h('circle', { cx: 7, cy: 3, r: 1.15 }),
+                        h('circle', { cx: 3, cy: 7, r: 1.15 }),
+                        h('circle', { cx: 7, cy: 7, r: 1.15 }),
+                        h('circle', { cx: 3, cy: 11, r: 1.15 }),
+                        h('circle', { cx: 7, cy: 11, r: 1.15 }),
+                    ],
+                )
+                const children = [
+                    dragHandle,
+                    h(NEllipsis, { style: 'font-weight: 500' }, { default: () => name }),
+                ]
+                if (builtin && !available) {
+                    children.push(
+                        h(
+                            NTooltip,
+                            { trigger: 'hover' },
+                            {
+                                default: () => i18n.t('preferences.decoder.unavailable_tip'),
+                                trigger: () =>
+                                    h(
+                                        NTag,
+                                        { size: 'tiny', bordered: false, type: 'warning' },
+                                        { default: () => i18n.t('preferences.decoder.unavailable') },
+                                    ),
+                            },
+                        ),
+                    )
+                }
+                return h(NSpace, { align: 'center', size: 8, wrap: false, wrapItem: false }, () => children)
             },
         },
         {
-            key: 'status',
-            title: () => i18n.t('preferences.decoder.status'),
+            key: 'enable',
+            title: () => i18n.t('preferences.decoder.enable'),
             width: 80,
             align: 'center',
             titleAlign: 'center',
-            render: ({ auto }, index) => {
-                if (auto) {
-                    return h(
-                        NTooltip,
-                        { delay: 0, showArrow: false },
-                        {
-                            default: () => i18n.t('preferences.decoder.auto_enabled'),
-                            trigger: () => h(NIcon, { component: Checked, size: 16 }),
-                        },
-                    )
-                }
-                return '-'
+            render: ({ name, enable, available }) => {
+                return h(NSwitch, {
+                    size: 'small',
+                    value: enable && available,
+                    disabled: !available,
+                    onUpdateValue: (val) => {
+                        prefStore.updateDecoderRuleFlags(name, { enable: val })
+                    },
+                })
+            },
+        },
+        {
+            key: 'auto',
+            title: () => i18n.t('preferences.decoder.auto'),
+            width: 90,
+            align: 'center',
+            titleAlign: 'center',
+            render: ({ name, auto, enable, available }) => {
+                return h(NSwitch, {
+                    size: 'small',
+                    value: auto && available,
+                    disabled: !enable || !available,
+                    onUpdateValue: (val) => {
+                        prefStore.updateDecoderRuleFlags(name, { auto: val })
+                    },
+                })
             },
         },
         {
             key: 'action',
             title: () => i18n.t('interface.action'),
-            width: 80,
-            align: 'center',
-            titleAlign: 'center',
-            render: ({ name, auto }, index) => {
-                return h(NSpace, { wrapItem: false, wrap: false, justify: 'center', size: 'small' }, () => [
+            width: 132,
+            align: 'left',
+            titleAlign: 'left',
+            render: ({ name, builtin }, index) => {
+                const buttons = [
                     h(IconButton, {
-                        icon: Delete,
-                        tTooltip: 'interface.delete_row',
+                        icon: Up,
+                        disabled: index <= 0,
+                        tTooltip: 'preferences.decoder.move_up',
                         onClick: () => {
-                            prefStore.removeCustomDecoder(name)
+                            prefStore.moveDecoderRule(index, index - 1)
                         },
                     }),
                     h(IconButton, {
-                        icon: Edit,
-                        tTooltip: 'interface.edit_row',
+                        icon: Down,
+                        disabled: index >= total - 1,
+                        tTooltip: 'preferences.decoder.move_down',
                         onClick: () => {
-                            const decoders = prefStore.decoder || []
-                            const decoder = find(decoders, { name })
-                            const { auto, decodePath, decodeArgs, encodePath, encodeArgs } = decoder
-                            dialogStore.openDecoderDialog({
-                                name,
-                                auto,
-                                decodePath,
-                                decodeArgs,
-                                encodePath,
-                                encodeArgs,
-                            })
+                            prefStore.moveDecoderRule(index, index + 1)
                         },
                     }),
-                ])
+                ]
+                if (!builtin) {
+                    buttons.push(
+                        h(IconButton, {
+                            icon: Edit,
+                            tTooltip: 'interface.edit_row',
+                            onClick: () => {
+                                const decoders = prefStore.decoder || []
+                                const decoder = find(decoders, { name })
+                                if (!decoder) return
+                                dialogStore.openDecoderDialog({
+                                    name: decoder.name,
+                                    enable: decoder.enable !== false,
+                                    auto: decoder.auto !== false,
+                                    protocol: decoder.protocol || 'argv',
+                                    timeoutSec: decoder.timeoutSec || 10,
+                                    maxOutputMiB: decoder.maxOutputMiB || 64,
+                                    decodePath: decoder.decodePath || '',
+                                    decodeWorkDir: decoder.decodeWorkDir || '',
+                                    decodeArgs: decoder.decodeArgs || [],
+                                    encodePath: decoder.encodePath || '',
+                                    encodeWorkDir: decoder.encodeWorkDir || '',
+                                    encodeArgs: decoder.encodeArgs || [],
+                                })
+                            },
+                        }),
+                        h(IconButton, {
+                            icon: Delete,
+                            tTooltip: 'interface.delete_row',
+                            onClick: () => {
+                                prefStore.removeCustomDecoder(name)
+                            },
+                        }),
+                    )
+                }
+                return h(NSpace, { wrapItem: false, wrap: false, justify: 'start', size: 4 }, () => buttons)
             },
         },
     ]
@@ -406,11 +529,14 @@ const onClose = () => {
                             {{ $t('preferences.decoder.help') }}
                         </n-button>
                     </n-space>
+                    <div class="decoder-order-tip">{{ $t('preferences.decoder.order_tip') }}</div>
                     <n-data-table
                         :columns="decoderColumns"
                         :data="decoderList"
+                        :row-key="(row) => row.name"
+                        :row-props="decoderRowProps"
                         :single-line="false"
-                        max-height="350px" />
+                        max-height="340px" />
                 </n-space>
             </n-tab-pane>
         </n-tabs>
@@ -435,5 +561,29 @@ const onClose = () => {
 <style lang="scss" scoped>
 .inline-form-item {
     padding-right: 10px;
+}
+
+.decoder-order-tip {
+    font-size: 12px;
+    opacity: 0.7;
+}
+
+:deep(.decoder-draggable-row) {
+    cursor: grab;
+}
+
+:deep(.decoder-draggable-row.is-dragging) {
+    opacity: 0.45;
+}
+
+:deep(.decoder-draggable-row.is-drag-over td) {
+    box-shadow: inset 0 2px 0 #18a058;
+}
+
+:deep(.drag-handle) {
+    display: inline-block;
+    flex-shrink: 0;
+    opacity: 0.45;
+    user-select: none;
 }
 </style>

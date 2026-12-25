@@ -132,15 +132,16 @@ func registerBrowserRoutes(rg *gin.RouterGroup) {
 
 	g.POST("/convert-value", func(c *gin.Context) {
 		var req struct {
-			Value  any    `json:"value"`
-			Decode string `json:"decode"`
-			Format string `json:"format"`
+			Value      any    `json:"value"`
+			Decode     string `json:"decode"`
+			Format     string `json:"format"`
+			SessionKey string `json:"sessionKey"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, types.JSResp{Msg: "invalid request"})
 			return
 		}
-		c.JSON(http.StatusOK, services.Browser().ConvertValue(req.Value, req.Decode, req.Format))
+		c.JSON(http.StatusOK, services.Browser().ConvertValueWithSession(req.Value, req.Decode, req.Format, req.SessionKey))
 	})
 
 	g.POST("/set-key-value", func(c *gin.Context) {

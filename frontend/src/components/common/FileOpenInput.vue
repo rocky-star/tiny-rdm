@@ -1,5 +1,5 @@
 <script setup>
-import { SelectFile } from 'wailsjs/go/services/systemService.js'
+import { SelectDirectory, SelectFile } from 'wailsjs/go/services/systemService.js'
 import { get, isEmpty } from 'lodash'
 
 const props = defineProps({
@@ -7,6 +7,7 @@ const props = defineProps({
     placeholder: String,
     disabled: Boolean,
     ext: String,
+    directory: Boolean,
 })
 
 const emit = defineEmits(['update:value'])
@@ -20,12 +21,14 @@ const onClear = () => {
 }
 
 const handleSelectFile = async () => {
-    const { success, data } = await SelectFile('', isEmpty(props.ext) ? null : [props.ext])
+    const { success, data } = props.directory
+        ? await SelectDirectory('')
+        : await SelectFile('', isEmpty(props.ext) ? null : [props.ext])
     if (success) {
         const path = get(data, 'path', '')
-        emit('update:value', path)
-    } else {
-        // emit('update:value', '')
+        if (path) {
+            emit('update:value', path)
+        }
     }
 }
 </script>

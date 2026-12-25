@@ -56,11 +56,19 @@ type connectionItem struct {
 	db          int // current database index
 }
 
+type convertCancelEntry struct {
+	id     uint64
+	cancel context.CancelFunc
+}
+
 type browserService struct {
-	ctx        context.Context
-	connMap    map[string]*connectionItem
-	cmdHistory []cmdHistoryItem
-	mutex      sync.Mutex
+	ctx            context.Context
+	connMap        map[string]*connectionItem
+	cmdHistory     []cmdHistoryItem
+	mutex          sync.Mutex
+	convertMu      sync.Mutex
+	convertSeq     uint64
+	convertCancels map[string]convertCancelEntry
 }
 
 var browser *browserService
@@ -70,7 +78,8 @@ func Browser() *browserService {
 	if browser == nil {
 		onceBrowser.Do(func() {
 			browser = &browserService{
-				connMap: map[string]*connectionItem{},
+				connMap:        map[string]*connectionItem{},
+				convertCancels: map[string]convertCancelEntry{},
 			}
 		})
 	}
@@ -1235,14 +1244,57 @@ func (b *browserService) GetKeyDetail(param types.KeyDetailParam) (resp types.JS
 // blank decode indicate auto decode
 // blank format indicate auto format
 func (b *browserService) ConvertValue(value any, decode, format string) (resp types.JSResp) {
+	return b.ConvertValueWithSession(value, decode, format, "")
+}
+
+// ConvertValueWithSession converts value and cancels any previous in-flight conversion for the same sessionKey.
+func (b *browserService) ConvertValueWithSession(value any, decode, format, sessionKey string) (resp types.JSResp) {
 	str := strutil.DecodeRedisKey(value)
-	value, decode, format = convutil.ConvertTo(str, decode, format, Preferences().GetDecoder())
-	resp.Success = true
-	resp.Data = map[string]any{
-		"value":  value,
-		"decode": decode,
-		"format": format,
+	ctx := b.ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
+
+	if sessionKey != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		b.convertMu.Lock()
+		if b.convertCancels == nil {
+			b.convertCancels = map[string]convertCancelEntry{}
+		}
+		if prev, ok := b.convertCancels[sessionKey]; ok {
+			prev.cancel()
+		}
+		b.convertSeq++
+		reqID := b.convertSeq
+		b.convertCancels[sessionKey] = convertCancelEntry{id: reqID, cancel: cancel}
+		b.convertMu.Unlock()
+
+		defer func() {
+			cancel()
+			b.convertMu.Lock()
+			if cur, ok := b.convertCancels[sessionKey]; ok && cur.id == reqID {
+				delete(b.convertCancels, sessionKey)
+			}
+			b.convertMu.Unlock()
+		}()
+	}
+
+	convertedVal, retDecode, retFormat, err := convutil.ConvertToWithContext(ctx, str, decode, format, Preferences().GetDecoder())
+	data := map[string]any{
+		"value":  convertedVal,
+		"decode": retDecode,
+		"format": retFormat,
+	}
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			data["canceled"] = true
+		} else {
+			data["decodeError"] = err.Error()
+		}
+	}
+	resp.Success = true
+	resp.Data = data
 	return
 }
 

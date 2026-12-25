@@ -9,6 +9,7 @@ import {
     CleanCmdHistory,
     CloseConnection,
     ConvertValue,
+    ConvertValueWithSession,
     DeleteKey,
     DeleteKeys,
     DeleteKeysByPattern,
@@ -582,17 +583,26 @@ const useBrowserStore = defineStore('browser', {
          * @param {string|number[]} value
          * @param {string} [decode]
          * @param {string} [format]
-         * @return {Promise<{[format]: string, [decode]: string, value: string}>}
+         * @param {string} [sessionKey]
+         * @return {Promise<{[format]: string, [decode]: string, value: string, decodeError?: string, canceled?: boolean}>}
          */
-        async convertValue({ value, decode, format }) {
+        async convertValue({ value, decode, format, sessionKey = '' }) {
             try {
-                const { data, success } = await ConvertValue(value, decode, format)
+                const { data, success } = sessionKey
+                    ? await ConvertValueWithSession(value, decode || '', format || '', sessionKey)
+                    : await ConvertValue(value, decode || '', format || '')
                 if (success) {
-                    const { value: retVal, decode: retDecode, format: retFormat } = data
-                    return { value: retVal, decode: retDecode, format: retFormat }
+                    const {
+                        value: retVal,
+                        decode: retDecode,
+                        format: retFormat,
+                        decodeError = '',
+                        canceled = false,
+                    } = data
+                    return { value: retVal, decode: retDecode, format: retFormat, decodeError, canceled }
                 }
             } catch (e) {}
-            return { value, decode, format }
+            return { value, decode, format, decodeError: '', canceled: false }
         },
 
         /**

@@ -62,6 +62,8 @@ watchEffect(
         if (props.show && !isEmpty(props.keyPath)) {
             onFormatChanged(props.decode, props.format)
         } else {
+            convertSeq++
+            loading.value = false
             viewAs.value = ''
         }
     },
@@ -106,6 +108,9 @@ const viewLanguage = computed(() => {
     }
 })
 
+let convertSeq = 0
+const sessionKey = `entry:${Math.random().toString(36).slice(2)}`
+
 /**
  *
  * @param {decodeTypes|null} decode
@@ -113,17 +118,27 @@ const viewLanguage = computed(() => {
  * @return {Promise<void>}
  */
 const onFormatChanged = async (decode = null, format = null) => {
+    const seq = ++convertSeq
     try {
         loading.value = true
         const {
             value,
             decode: retDecode,
             format: retFormat,
+            decodeError,
+            canceled,
         } = await browserStore.convertValue({
             value: props.value,
             decode,
             format,
+            sessionKey,
         })
+        if (seq !== convertSeq || canceled) {
+            return
+        }
+        if (decodeError) {
+            $message.error(decodeError)
+        }
         viewAs.field = props.field + ''
         editingContent.value = viewAs.value = value
         viewAs.decode = decode || retDecode
@@ -131,7 +146,9 @@ const onFormatChanged = async (decode = null, format = null) => {
         emit('update:decode', viewAs.decode)
         emit('update:format', viewAs.format)
     } finally {
-        loading.value = false
+        if (seq === convertSeq) {
+            loading.value = false
+        }
     }
 }
 
