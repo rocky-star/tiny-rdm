@@ -44,13 +44,11 @@ var connection *connectionService
 var onceConnection sync.Once
 
 func Connection() *connectionService {
-	if connection == nil {
-		onceConnection.Do(func() {
-			connection = &connectionService{
-				conns: NewConnections(),
-			}
-		})
-	}
+	onceConnection.Do(func() {
+		connection = &connectionService{
+			conns: NewConnections(),
+		}
+	})
 	return connection
 }
 

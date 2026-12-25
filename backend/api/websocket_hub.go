@@ -28,9 +28,14 @@ type WSMessage struct {
 	Data  any    `json:"data"`
 }
 
+type wsClient struct {
+	conn    *websocket.Conn
+	writeMu sync.Mutex
+}
+
 // WSHub manages all WebSocket connections
 type WSHub struct {
-	clients map[*websocket.Conn]bool
+	clients map[*wsClient]struct{}
 	mutex   sync.RWMutex
 }
 
@@ -38,13 +43,11 @@ var hub *WSHub
 var onceHub sync.Once
 
 func Hub() *WSHub {
-	if hub == nil {
-		onceHub.Do(func() {
-			hub = &WSHub{
-				clients: make(map[*websocket.Conn]bool),
-			}
-		})
-	}
+	onceHub.Do(func() {
+		hub = &WSHub{
+			clients: make(map[*wsClient]struct{}),
+		}
+	})
 	return hub
 }
 
@@ -65,18 +68,25 @@ func (h *WSHub) Emit(event string, data any) {
 	}
 
 	h.mutex.RLock()
-	defer h.mutex.RUnlock()
-	for conn := range h.clients {
-		conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-		if err := conn.WriteMessage(websocket.TextMessage, jsonData); err != nil {
+	clients := make([]*wsClient, 0, len(h.clients))
+	for client := range h.clients {
+		clients = append(clients, client)
+	}
+	h.mutex.RUnlock()
+
+	for _, client := range clients {
+		client.writeMu.Lock()
+		client.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+		if err := client.conn.WriteMessage(websocket.TextMessage, jsonData); err != nil {
 			log.Printf("ws write error: %v", err)
 		}
+		client.writeMu.Unlock()
 	}
 }
 
 // HandleWebSocket handles WebSocket upgrade and connection lifecycle
 func (h *WSHub) HandleWebSocket(c *gin.Context) {
-	// Check max clients
+	// Fast check max clients before upgrading
 	h.mutex.RLock()
 	clientCount := len(h.clients)
 	h.mutex.RUnlock()
@@ -94,13 +104,19 @@ func (h *WSHub) HandleWebSocket(c *gin.Context) {
 	// Set read limits to prevent oversized messages
 	conn.SetReadLimit(wsMaxMessageSize)
 
+	client := &wsClient{conn: conn}
 	h.mutex.Lock()
-	h.clients[conn] = true
+	if len(h.clients) >= wsMaxClients {
+		h.mutex.Unlock()
+		conn.Close()
+		return
+	}
+	h.clients[client] = struct{}{}
 	h.mutex.Unlock()
 
 	defer func() {
 		h.mutex.Lock()
-		delete(h.clients, conn)
+		delete(h.clients, client)
 		h.mutex.Unlock()
 		conn.Close()
 	}()
@@ -122,14 +138,26 @@ func (h *WSHub) HandleWebSocket(c *gin.Context) {
 // handleIncoming processes messages from the client
 func (h *WSHub) handleIncoming(msg WSMessage) {
 	// dispatch CLI input events etc.
-	if handler, ok := incomingHandlers[msg.Event]; ok {
+	handlersMu.RLock()
+	handler, ok := incomingHandlers[msg.Event]
+	handlersMu.RUnlock()
+	if ok && handler != nil {
 		handler(msg.Data)
 	}
 }
 
-var incomingHandlers = map[string]func(data any){}
+var (
+	handlersMu       sync.RWMutex
+	incomingHandlers = map[string]func(data any){}
+)
 
-// RegisterHandler registers a handler for incoming WebSocket events
+// RegisterHandler registers or removes (when handler is nil) a handler for incoming WebSocket events
 func RegisterHandler(event string, handler func(data any)) {
-	incomingHandlers[event] = handler
+	handlersMu.Lock()
+	if handler == nil {
+		delete(incomingHandlers, event)
+	} else {
+		incomingHandlers[event] = handler
+	}
+	handlersMu.Unlock()
 }

@@ -28,14 +28,12 @@ var preferences *preferencesService
 var oncePreferences sync.Once
 
 func Preferences() *preferencesService {
-	if preferences == nil {
-		oncePreferences.Do(func() {
-			preferences = &preferencesService{
-				pref:          storage2.NewPreferences(),
-				clientVersion: "",
-			}
-		})
-	}
+	oncePreferences.Do(func() {
+		preferences = &preferencesService{
+			pref:          storage2.NewPreferences(),
+			clientVersion: "",
+		}
+	})
 	return preferences
 }
 

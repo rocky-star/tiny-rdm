@@ -46,14 +46,68 @@ type entryCursor struct {
 	XLast   string // last stream pos
 }
 
+const maxCmdHistorySize = 10000
+
 type connectionItem struct {
 	client      redis.UniversalClient
 	ctx         context.Context
 	cancelFunc  context.CancelFunc
+	cursorMu    sync.Mutex
 	cursor      map[int]uint64      // current cursor of databases
 	entryCursor map[int]entryCursor // current entry cursor of databases
 	stepSize    int64
 	db          int // current database index
+}
+
+func (c *connectionItem) close() {
+	if c == nil {
+		return
+	}
+	if c.cancelFunc != nil {
+		c.cancelFunc()
+	}
+	if c.client != nil {
+		c.client.Close()
+	}
+}
+
+func (c *connectionItem) getCursor(db int) uint64 {
+	c.cursorMu.Lock()
+	defer c.cursorMu.Unlock()
+	return c.cursor[db]
+}
+
+func (c *connectionItem) setCursor(db int, cursor uint64) {
+	c.cursorMu.Lock()
+	defer c.cursorMu.Unlock()
+	if cursor == 0 {
+		delete(c.cursor, db)
+	} else {
+		c.cursor[db] = cursor
+	}
+}
+
+func (c *connectionItem) getEntryCursor(db int, key, matchPattern string) (uint64, string, bool) {
+	c.cursorMu.Lock()
+	defer c.cursorMu.Unlock()
+	if entry, ok := c.entryCursor[db]; !ok || entry.Key != key || entry.Pattern != matchPattern {
+		entry = entryCursor{
+			DB:      db,
+			Key:     key,
+			Pattern: matchPattern,
+			Cursor:  0,
+		}
+		c.entryCursor[db] = entry
+		return 0, "", true
+	} else {
+		return entry.Cursor, entry.XLast, false
+	}
+}
+
+func (c *connectionItem) setEntryCursor(db int, entry entryCursor) {
+	c.cursorMu.Lock()
+	defer c.cursorMu.Unlock()
+	c.entryCursor[db] = entry
 }
 
 type convertCancelEntry struct {
@@ -64,6 +118,7 @@ type convertCancelEntry struct {
 type browserService struct {
 	ctx            context.Context
 	connMap        map[string]*connectionItem
+	cmdHistoryMu   sync.RWMutex
 	cmdHistory     []cmdHistoryItem
 	mutex          sync.Mutex
 	convertMu      sync.Mutex
@@ -75,14 +130,12 @@ var browser *browserService
 var onceBrowser sync.Once
 
 func Browser() *browserService {
-	if browser == nil {
-		onceBrowser.Do(func() {
-			browser = &browserService{
-				connMap:        map[string]*connectionItem{},
-				convertCancels: map[string]convertCancelEntry{},
-			}
-		})
-	}
+	onceBrowser.Do(func() {
+		browser = &browserService{
+			connMap:        map[string]*connectionItem{},
+			convertCancels: map[string]convertCancelEntry{},
+		}
+	})
 	return browser
 }
 
@@ -91,15 +144,14 @@ func (b *browserService) Start(ctx context.Context) {
 }
 
 func (b *browserService) Stop() {
-	for _, item := range b.connMap {
-		if item.client != nil {
-			if item.cancelFunc != nil {
-				item.cancelFunc()
-			}
-			item.client.Close()
-		}
-	}
+	b.mutex.Lock()
+	conns := b.connMap
 	b.connMap = map[string]*connectionItem{}
+	b.mutex.Unlock()
+
+	for _, item := range conns {
+		item.close()
+	}
 }
 
 // OpenConnection open redis server connection
@@ -257,27 +309,34 @@ func (b *browserService) OpenConnection(name string) (resp types.JSResp) {
 
 // CloseConnection close redis server connection
 func (b *browserService) CloseConnection(name string) (resp types.JSResp) {
-	if item, ok := b.connMap[name]; ok {
+	b.mutex.Lock()
+	item, ok := b.connMap[name]
+	if ok {
 		delete(b.connMap, name)
-		if item.cancelFunc != nil {
-			item.cancelFunc()
-		}
-		if item.client != nil {
-			item.client.Close()
-		}
+	}
+	b.mutex.Unlock()
+
+	if ok {
+		item.close()
 	}
 	resp.Success = true
 	return
 }
 
+func (b *browserService) appendCmdHistory(item cmdHistoryItem) {
+	b.cmdHistoryMu.Lock()
+	b.cmdHistory = append(b.cmdHistory, item)
+	if len(b.cmdHistory) > maxCmdHistorySize {
+		copy(b.cmdHistory, b.cmdHistory[len(b.cmdHistory)-maxCmdHistorySize:])
+		b.cmdHistory = b.cmdHistory[:maxCmdHistorySize]
+	}
+	b.cmdHistoryMu.Unlock()
+}
+
 func (b *browserService) createRedisClient(ctx context.Context, selConn types.ConnectionConfig) (client redis.UniversalClient, err error) {
 	hook := redis2.NewHook(selConn.Name, func(cmd string, cost int64) {
 		now := time.Now()
-		//last := strings.LastIndex(cmd, ":")
-		//if last != -1 {
-		//	cmd = cmd[:last]
-		//}
-		b.cmdHistory = append(b.cmdHistory, cmdHistoryItem{
+		b.appendCmdHistory(cmdHistoryItem{
 			Timestamp: now.UnixMilli(),
 			Server:    selConn.Name,
 			Cmd:       cmd,
@@ -316,46 +375,43 @@ func (b *browserService) createRedisClient(ctx context.Context, selConn types.Co
 // get a redis client from local cache or create a new one
 // if db >= 0, it will also switch to target database index
 func (b *browserService) getRedisClient(server string, db int) (item *connectionItem, err error) {
+	var oldItem *connectionItem
 	b.mutex.Lock()
-	defer b.mutex.Unlock()
-
-	var ok bool
-	var client redis.UniversalClient
-	if item, ok = b.connMap[server]; ok {
-		if item.db == db || db < 0 {
-			// return without switch database directly
-			return
+	if existing, ok := b.connMap[server]; ok {
+		if existing.db == db || db < 0 {
+			b.mutex.Unlock()
+			return existing, nil
 		}
-
 		// close previous connection if database is not the same
-		if item.cancelFunc != nil {
-			item.cancelFunc()
-		}
-		item.client.Close()
 		delete(b.connMap, server)
+		oldItem = existing
+	}
+	b.mutex.Unlock()
+
+	if oldItem != nil {
+		oldItem.close()
 	}
 
 	// recreate new connection after switch database
 	selConn := Connection().getConnection(server)
 	if selConn == nil {
-		err = fmt.Errorf("no match connection \"%s\"", server)
-		delete(b.connMap, server)
-		return
+		return nil, fmt.Errorf("no match connection \"%s\"", server)
 	}
 
-	ctx, cancelFunc := context.WithCancel(b.ctx)
-	b.connMap[server] = &connectionItem{
-		ctx:        ctx,
-		cancelFunc: cancelFunc,
+	parentCtx := b.ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
 	}
-	var connConfig = selConn.ConnectionConfig
+	ctx, cancelFunc := context.WithCancel(parentCtx)
+	connConfig := selConn.ConnectionConfig
 	connConfig.LastDB = db
-	client, err = b.createRedisClient(ctx, connConfig)
+	client, err := b.createRedisClient(ctx, connConfig)
 	if err != nil {
-		delete(b.connMap, server)
-		return
+		cancelFunc()
+		return nil, err
 	}
-	item = &connectionItem{
+
+	newItem := &connectionItem{
 		client:      client,
 		ctx:         ctx,
 		cancelFunc:  cancelFunc,
@@ -364,11 +420,27 @@ func (b *browserService) getRedisClient(server string, db int) (item *connection
 		stepSize:    int64(selConn.LoadSize),
 		db:          db,
 	}
-	if item.stepSize <= 0 {
-		item.stepSize = consts.DEFAULT_LOAD_SIZE
+	if newItem.stepSize <= 0 {
+		newItem.stepSize = consts.DEFAULT_LOAD_SIZE
 	}
-	b.connMap[server] = item
-	return
+
+	var replaced *connectionItem
+	b.mutex.Lock()
+	if existing, ok := b.connMap[server]; ok {
+		if existing.db == db || db < 0 {
+			b.mutex.Unlock()
+			newItem.close()
+			return existing, nil
+		}
+		replaced = existing
+	}
+	b.connMap[server] = newItem
+	b.mutex.Unlock()
+
+	if replaced != nil {
+		replaced.close()
+	}
+	return newItem, nil
 }
 
 // get redis client and try to reset selected database when not exists
@@ -395,12 +467,11 @@ func (b *browserService) loadDBSize(ctx context.Context, client redis.UniversalC
 
 // save current scan cursor
 func (b *browserService) setClientCursor(server string, db int, cursor uint64) {
-	if _, ok := b.connMap[server]; ok {
-		if cursor == 0 {
-			delete(b.connMap[server].cursor, db)
-		} else {
-			b.connMap[server].cursor[db] = cursor
-		}
+	b.mutex.Lock()
+	item, ok := b.connMap[server]
+	b.mutex.Unlock()
+	if ok {
+		item.setCursor(db, cursor)
 	}
 }
 
@@ -583,7 +654,7 @@ func (b *browserService) LoadNextKeys(server string, db int, match, keyType stri
 	client, ctx, count := item.client, item.ctx, item.stepSize
 	var matchKeys []any
 	var maxKeys int64
-	cursor := item.cursor[db]
+	cursor := item.getCursor(db)
 	fullScan := match == "*" || match == ""
 	if exactMatch && !fullScan {
 		if b.existsKey(ctx, client, match, keyType) {
@@ -632,7 +703,7 @@ func (b *browserService) LoadNextAllKeys(server string, db int, match, keyType s
 			maxKeys = 1
 		}
 	} else {
-		cursor := item.cursor[db]
+		cursor := item.getCursor(db)
 		matchKeys, _, err = b.scanKeys(ctx, client, match, keyType, cursor, 0)
 		if err != nil {
 			resp.Msg = err.Error()
@@ -800,7 +871,7 @@ func (b *browserService) GetKeyDetail(param types.KeyDetailParam) (resp types.JS
 		return
 	}
 
-	client, ctx, entryCors := item.client, item.ctx, item.entryCursor
+	client, ctx := item.client, item.ctx
 	key := strutil.DecodeRedisKey(param.Key)
 	var keyType string
 	keyType, err = client.Type(ctx, key).Result()
@@ -829,39 +900,27 @@ func (b *browserService) GetKeyDetail(param types.KeyDetailParam) (resp types.JS
 
 	// define get entry cursor function
 	getEntryCursor := func() (uint64, string, bool) {
-		if entry, ok := entryCors[param.DB]; !ok || entry.Key != key || entry.Pattern != matchPattern {
-			// not the same key or match pattern, reset cursor
-			entry = entryCursor{
-				DB:      param.DB,
-				Key:     key,
-				Pattern: matchPattern,
-				Cursor:  0,
-			}
-			entryCors[param.DB] = entry
-			return 0, "", true
-		} else {
-			return entry.Cursor, entry.XLast, false
-		}
+		return item.getEntryCursor(param.DB, key, matchPattern)
 	}
 	// define set entry cursor function
 	setEntryCursor := func(cursor uint64) {
-		entryCors[param.DB] = entryCursor{
+		item.setEntryCursor(param.DB, entryCursor{
 			DB:      param.DB,
 			Type:    "",
 			Key:     key,
 			Pattern: matchPattern,
 			Cursor:  cursor,
-		}
+		})
 	}
 	// define set last stream pos function
 	setEntryXLast := func(last string) {
-		entryCors[param.DB] = entryCursor{
+		item.setEntryCursor(param.DB, entryCursor{
 			DB:      param.DB,
 			Type:    "",
 			Key:     key,
 			Pattern: matchPattern,
 			XLast:   last,
-		}
+		})
 	}
 
 	decoder := Preferences().GetDecoder()
@@ -2710,30 +2769,43 @@ func (b *browserService) RenameKey(server string, db int, key, newKey string) (r
 
 // GetCmdHistory get redis command history
 func (b *browserService) GetCmdHistory(pageNo, pageSize int) (resp types.JSResp) {
-	resp.Success = true
+	b.cmdHistoryMu.RLock()
+	total := len(b.cmdHistory)
+	var list []cmdHistoryItem
+	var retPageNo, retPageSize int
 	if pageSize <= 0 || pageNo <= 0 {
 		// return all history
-		resp.Data = map[string]any{
-			"list":     b.cmdHistory,
-			"pageNo":   1,
-			"pageSize": -1,
-		}
+		list = make([]cmdHistoryItem, total)
+		copy(list, b.cmdHistory)
+		retPageNo = 1
+		retPageSize = -1
 	} else {
-		total := len(b.cmdHistory)
 		startIndex := total / pageSize * (pageNo - 1)
-		endIndex := min(startIndex+pageSize, total)
-		resp.Data = map[string]any{
-			"list":     b.cmdHistory[startIndex:endIndex],
-			"pageNo":   pageNo,
-			"pageSize": pageSize,
+		if startIndex > total {
+			startIndex = total
 		}
+		endIndex := min(startIndex+pageSize, total)
+		list = make([]cmdHistoryItem, endIndex-startIndex)
+		copy(list, b.cmdHistory[startIndex:endIndex])
+		retPageNo = pageNo
+		retPageSize = pageSize
+	}
+	b.cmdHistoryMu.RUnlock()
+
+	resp.Success = true
+	resp.Data = map[string]any{
+		"list":     list,
+		"pageNo":   retPageNo,
+		"pageSize": retPageSize,
 	}
 	return
 }
 
 // CleanCmdHistory clean redis command history
 func (b *browserService) CleanCmdHistory() (resp types.JSResp) {
+	b.cmdHistoryMu.Lock()
 	b.cmdHistory = []cmdHistoryItem{}
+	b.cmdHistoryMu.Unlock()
 	resp.Success = true
 	return
 }

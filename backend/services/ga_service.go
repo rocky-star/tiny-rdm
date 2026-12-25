@@ -33,21 +33,19 @@ var ga *gaService
 var onceGA sync.Once
 
 func GA() *gaService {
-	if ga == nil {
-		onceGA.Do(func() {
-			// get or create an unique user id
-			st := storage.NewLocalStore("device.txt")
-			uidByte, err := st.Load()
-			if err != nil {
-				uidByte = []byte(strings.ReplaceAll(uuid.NewString(), "-", ""))
-				st.Store(uidByte)
-			}
+	onceGA.Do(func() {
+		// get or create an unique user id
+		st := storage.NewLocalStore("device.txt")
+		uidByte, err := st.Load()
+		if err != nil {
+			uidByte = []byte(strings.ReplaceAll(uuid.NewString(), "-", ""))
+			st.Store(uidByte)
+		}
 
-			ga = &gaService{
-				clientID: string(uidByte),
-			}
-		})
-	}
+		ga = &gaService{
+			clientID: string(uidByte),
+		}
+	})
 	return ga
 }
 

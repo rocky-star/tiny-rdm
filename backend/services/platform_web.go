@@ -4,6 +4,7 @@ package services
 
 import (
 	"context"
+	"sync"
 )
 
 // Callback functions - set by api package at startup to avoid import cycle
@@ -56,12 +57,17 @@ func EventsOnce(ctx context.Context, event string, callback func(data ...any)) f
 	if RegisterHandlerFunc == nil {
 		return func() {}
 	}
+	var once sync.Once
 	RegisterHandlerFunc(event, func(data any) {
-		RegisterHandlerFunc(event, func(data any) {})
-		callback(data)
+		once.Do(func() {
+			RegisterHandlerFunc(event, nil)
+			callback(data)
+		})
 	})
 	return func() {
-		RegisterHandlerFunc(event, func(data any) {})
+		once.Do(func() {
+			RegisterHandlerFunc(event, nil)
+		})
 	}
 }
 
@@ -80,7 +86,7 @@ func EventsOff(ctx context.Context, event string) {
 	if RegisterHandlerFunc == nil {
 		return
 	}
-	RegisterHandlerFunc(event, func(data any) {})
+	RegisterHandlerFunc(event, nil)
 }
 
 // OpenFileDialog is a no-op in web mode

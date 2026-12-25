@@ -14,9 +14,26 @@ import (
 type pubsubItem struct {
 	client    redis.UniversalClient
 	pubsub    *redis.PubSub
-	mutex     sync.Mutex
 	closeCh   chan struct{}
+	closeOnce sync.Once
 	eventName string
+}
+
+func (p *pubsubItem) stop() {
+	if p == nil {
+		return
+	}
+	p.closeOnce.Do(func() {
+		if p.closeCh != nil {
+			close(p.closeCh)
+		}
+		if p.pubsub != nil {
+			p.pubsub.Close()
+		}
+		if p.client != nil {
+			p.client.Close()
+		}
+	})
 }
 
 type subMessage struct {
@@ -36,37 +53,20 @@ var pubsub *pubsubService
 var oncePubsub sync.Once
 
 func Pubsub() *pubsubService {
-	if pubsub == nil {
-		oncePubsub.Do(func() {
-			pubsub = &pubsubService{
-				items: map[string]*pubsubItem{},
-			}
-		})
-	}
+	oncePubsub.Do(func() {
+		pubsub = &pubsubService{
+			items: map[string]*pubsubItem{},
+		}
+	})
 	return pubsub
 }
 
-func (p *pubsubService) getItem(server string) (*pubsubItem, error) {
-	p.mutex.Lock()
-	defer p.mutex.Unlock()
-
-	item, ok := p.items[server]
-	if !ok {
-		var err error
-		conf := Connection().getConnection(server)
-		if conf == nil {
-			return nil, fmt.Errorf("no connection profile named: %s", server)
-		}
-		var uniClient redis.UniversalClient
-		if uniClient, err = Connection().createRedisClient(conf.ConnectionConfig); err != nil {
-			return nil, err
-		}
-		item = &pubsubItem{
-			client: uniClient,
-		}
-		p.items[server] = item
+func (p *pubsubService) createClient(server string) (redis.UniversalClient, error) {
+	conf := Connection().getConnection(server)
+	if conf == nil {
+		return nil, fmt.Errorf("no connection profile named: %s", server)
 	}
-	return item, nil
+	return Connection().createRedisClient(conf.ConnectionConfig)
 }
 
 func (p *pubsubService) Start(ctx context.Context) {
@@ -99,17 +99,34 @@ func (p *pubsubService) Publish(server, channel, payload string) (resp types.JSR
 
 // StartSubscribe start to subscribe a channel
 func (p *pubsubService) StartSubscribe(server string) (resp types.JSResp) {
-	item, err := p.getItem(server)
+	client, err := p.createClient(server)
 	if err != nil {
 		resp.Msg = err.Error()
 		return
 	}
 
-	item.closeCh = make(chan struct{})
-	item.eventName = "sub:" + strconv.Itoa(int(time.Now().Unix()))
-	item.pubsub = item.client.PSubscribe(p.ctx, "*")
+	ctx := p.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
-	go p.processSubscribe(&item.mutex, item.pubsub.Channel(), item.closeCh, item.eventName)
+	item := &pubsubItem{
+		client:    client,
+		closeCh:   make(chan struct{}),
+		eventName: "sub:" + strconv.Itoa(int(time.Now().Unix())),
+		pubsub:    client.PSubscribe(ctx, "*"),
+	}
+
+	p.mutex.Lock()
+	oldItem := p.items[server]
+	p.items[server] = item
+	p.mutex.Unlock()
+
+	if oldItem != nil {
+		oldItem.stop()
+	}
+
+	go p.processSubscribe(ctx, item.pubsub.Channel(), item.closeCh, item.eventName)
 	resp.Success = true
 	resp.Data = struct {
 		EventName string `json:"eventName"`
@@ -119,41 +136,46 @@ func (p *pubsubService) StartSubscribe(server string) (resp types.JSResp) {
 	return
 }
 
-func (p *pubsubService) processSubscribe(mutex *sync.Mutex, ch <-chan *redis.Message, closeCh <-chan struct{}, eventName string) {
+func (p *pubsubService) processSubscribe(ctx context.Context, ch <-chan *redis.Message, closeCh <-chan struct{}, eventName string) {
 	cache := make([]subMessage, 0, 1000)
 	ticker := time.NewTicker(300 * time.Millisecond)
 	defer ticker.Stop()
 
+	flush := func() {
+		if len(cache) > 0 {
+			batch := cache
+			cache = make([]subMessage, 0, 1000)
+			EventsEmit(ctx, eventName, batch)
+		}
+	}
+
 	for {
 		select {
-		case data := <-ch:
-			go func() {
-				timestamp := time.Now().UnixMilli()
-				mutex.Lock()
-				defer mutex.Unlock()
-				cache = append(cache, subMessage{
-					Timestamp: timestamp,
-					Channel:   data.Channel,
-					Message:   data.Payload,
-				})
-				if len(cache) > 300 {
-					EventsEmit(p.ctx, eventName, cache)
-					cache = cache[:0:cap(cache)]
-				}
-			}()
+		case data, ok := <-ch:
+			if !ok {
+				flush()
+				return
+			}
+			if data == nil {
+				continue
+			}
+			cache = append(cache, subMessage{
+				Timestamp: time.Now().UnixMilli(),
+				Channel:   data.Channel,
+				Message:   data.Payload,
+			})
+			if len(cache) > 300 {
+				flush()
+			}
 
 		case <-ticker.C:
-			func() {
-				mutex.Lock()
-				defer mutex.Unlock()
-				if len(cache) > 0 {
-					EventsEmit(p.ctx, eventName, cache)
-					cache = cache[:0:cap(cache)]
-				}
-			}()
+			flush()
 
 		case <-closeCh:
 			// subscribe stopped
+			return
+
+		case <-ctx.Done():
 			return
 		}
 	}
@@ -162,18 +184,15 @@ func (p *pubsubService) processSubscribe(mutex *sync.Mutex, ch <-chan *redis.Mes
 // StopSubscribe stop subscribe by server name
 func (p *pubsubService) StopSubscribe(server string) (resp types.JSResp) {
 	p.mutex.Lock()
-	defer p.mutex.Unlock()
-
 	item, ok := p.items[server]
-	if !ok || item.pubsub == nil {
-		resp.Success = true
-		return
+	if ok {
+		delete(p.items, server)
 	}
+	p.mutex.Unlock()
 
-	//item.pubsub.Unsubscribe(p.ctx, "*")
-	item.pubsub.Close()
-	close(item.closeCh)
-	delete(p.items, server)
+	if ok {
+		item.stop()
+	}
 	resp.Success = true
 	return
 }
@@ -184,7 +203,12 @@ func (p *pubsubService) StopAll() {
 		p.ctxCancel()
 	}
 
-	for server := range p.items {
-		p.StopSubscribe(server)
+	p.mutex.Lock()
+	items := p.items
+	p.items = map[string]*pubsubItem{}
+	p.mutex.Unlock()
+
+	for _, item := range items {
+		item.stop()
 	}
 }

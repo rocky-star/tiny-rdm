@@ -17,10 +17,24 @@ import (
 type monitorItem struct {
 	client    *redis.Client
 	cmd       *redis.MonitorCmd
-	mutex     sync.Mutex
 	ch        chan string
 	closeCh   chan struct{}
+	closeOnce sync.Once
 	eventName string
+}
+
+func (m *monitorItem) stop() {
+	if m == nil {
+		return
+	}
+	m.closeOnce.Do(func() {
+		if m.closeCh != nil {
+			close(m.closeCh)
+		}
+		if m.client != nil {
+			m.client.Close()
+		}
+	})
 }
 
 type monitorService struct {
@@ -34,41 +48,29 @@ var monitor *monitorService
 var onceMonitor sync.Once
 
 func Monitor() *monitorService {
-	if monitor == nil {
-		onceMonitor.Do(func() {
-			monitor = &monitorService{
-				items: map[string]*monitorItem{},
-			}
-		})
-	}
+	onceMonitor.Do(func() {
+		monitor = &monitorService{
+			items: map[string]*monitorItem{},
+		}
+	})
 	return monitor
 }
 
-func (c *monitorService) getItem(server string) (*monitorItem, error) {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	item, ok := c.items[server]
-	if !ok {
-		var err error
-		conf := Connection().getConnection(server)
-		if conf == nil {
-			return nil, fmt.Errorf("no connection profile named: %s", server)
-		}
-		var uniClient redis.UniversalClient
-		if uniClient, err = Connection().createRedisClient(conf.ConnectionConfig); err != nil {
-			return nil, err
-		}
-		var client *redis.Client
-		if client, ok = uniClient.(*redis.Client); !ok {
-			return nil, errors.New("create redis client fail")
-		}
-		item = &monitorItem{
-			client: client,
-		}
-		c.items[server] = item
+func (c *monitorService) createClient(server string) (*redis.Client, error) {
+	conf := Connection().getConnection(server)
+	if conf == nil {
+		return nil, fmt.Errorf("no connection profile named: %s", server)
 	}
-	return item, nil
+	uniClient, err := Connection().createRedisClient(conf.ConnectionConfig)
+	if err != nil {
+		return nil, err
+	}
+	client, ok := uniClient.(*redis.Client)
+	if !ok {
+		uniClient.Close()
+		return nil, errors.New("create redis client fail")
+	}
+	return client, nil
 }
 
 func (c *monitorService) Start(ctx context.Context) {
@@ -77,19 +79,36 @@ func (c *monitorService) Start(ctx context.Context) {
 
 // StartMonitor start a monitor by server name
 func (c *monitorService) StartMonitor(server string) (resp types.JSResp) {
-	item, err := c.getItem(server)
+	client, err := c.createClient(server)
 	if err != nil {
 		resp.Msg = err.Error()
 		return
 	}
 
-	item.ch = make(chan string)
-	item.closeCh = make(chan struct{})
-	item.eventName = "monitor:" + strconv.Itoa(int(time.Now().Unix()))
-	item.cmd = item.client.Monitor(c.ctx, item.ch)
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	item := &monitorItem{
+		client:    client,
+		ch:        make(chan string, 256),
+		closeCh:   make(chan struct{}),
+		eventName: "monitor:" + strconv.Itoa(int(time.Now().Unix())),
+	}
+	item.cmd = item.client.Monitor(ctx, item.ch)
 	item.cmd.Start()
 
-	go c.processMonitor(&item.mutex, item.ch, item.closeCh, item.cmd, item.eventName)
+	c.mutex.Lock()
+	oldItem := c.items[server]
+	c.items[server] = item
+	c.mutex.Unlock()
+
+	if oldItem != nil {
+		oldItem.stop()
+	}
+
+	go c.processMonitor(ctx, item.ch, item.closeCh, item.cmd, item.eventName)
 	resp.Success = true
 	resp.Data = struct {
 		EventName string `json:"eventName"`
@@ -99,39 +118,50 @@ func (c *monitorService) StartMonitor(server string) (resp types.JSResp) {
 	return
 }
 
-func (c *monitorService) processMonitor(mutex *sync.Mutex, ch <-chan string, closeCh <-chan struct{}, cmd *redis.MonitorCmd, eventName string) {
+func (c *monitorService) processMonitor(ctx context.Context, ch <-chan string, closeCh <-chan struct{}, cmd *redis.MonitorCmd, eventName string) {
 	cache := make([]string, 0, 1000)
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
 
+	flush := func() {
+		if len(cache) > 0 {
+			batch := cache
+			cache = make([]string, 0, 1000)
+			EventsEmit(ctx, eventName, batch)
+		}
+	}
+
+	stopCmd := func() {
+		if cmd != nil {
+			cmd.Stop()
+		}
+	}
+
 	for {
 		select {
-		case data := <-ch:
+		case data, ok := <-ch:
+			if !ok {
+				flush()
+				stopCmd()
+				return
+			}
 			if data != "OK" {
-				go func() {
-					mutex.Lock()
-					defer mutex.Unlock()
-					cache = append(cache, data)
-					if len(cache) > 300 {
-						EventsEmit(c.ctx, eventName, cache)
-						cache = cache[:0:cap(cache)]
-					}
-				}()
+				cache = append(cache, data)
+				if len(cache) > 300 {
+					flush()
+				}
 			}
 
 		case <-ticker.C:
-			func() {
-				mutex.Lock()
-				defer mutex.Unlock()
-				if len(cache) > 0 {
-					EventsEmit(c.ctx, eventName, cache)
-					cache = cache[:0:cap(cache)]
-				}
-			}()
+			flush()
 
 		case <-closeCh:
 			// monitor stopped
-			cmd.Stop()
+			stopCmd()
+			return
+
+		case <-ctx.Done():
+			stopCmd()
 			return
 		}
 	}
@@ -140,18 +170,15 @@ func (c *monitorService) processMonitor(mutex *sync.Mutex, ch <-chan string, clo
 // StopMonitor stop monitor by server name
 func (c *monitorService) StopMonitor(server string) (resp types.JSResp) {
 	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
 	item, ok := c.items[server]
-	if !ok || item.cmd == nil {
-		resp.Success = true
-		return
+	if ok {
+		delete(c.items, server)
 	}
+	c.mutex.Unlock()
 
-	//close(item.ch)
-	item.client.Close()
-	close(item.closeCh)
-	delete(c.items, server)
+	if ok {
+		item.stop()
+	}
 	resp.Success = true
 	return
 }
@@ -162,8 +189,13 @@ func (c *monitorService) StopAll() {
 		c.ctxCancel()
 	}
 
-	for server := range c.items {
-		c.StopMonitor(server)
+	c.mutex.Lock()
+	items := c.items
+	c.items = map[string]*monitorItem{}
+	c.mutex.Unlock()
+
+	for _, item := range items {
+		item.stop()
 	}
 }
 

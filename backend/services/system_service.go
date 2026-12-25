@@ -13,22 +13,18 @@ import (
 type systemService struct {
 	ctx        context.Context
 	appVersion string
+	loopOnce   sync.Once
 }
 
 var system *systemService
 var onceSystem sync.Once
 
 func System() *systemService {
-	if system == nil {
-		onceSystem.Do(func() {
-			system = &systemService{
-				appVersion: "0.0.0",
-			}
-			if IsDesktop() {
-				go system.loopWindowEvent()
-			}
-		})
-	}
+	onceSystem.Do(func() {
+		system = &systemService{
+			appVersion: "0.0.0",
+		}
+	})
 	return system
 }
 
@@ -39,6 +35,9 @@ func (s *systemService) Start(ctx context.Context, version string) {
 
 	s.ctx = ctx
 	s.appVersion = version
+	s.loopOnce.Do(func() {
+		go s.loopWindowEvent()
+	})
 
 	// maximize the window if screen size is lower than the minimum window size
 	if screen, err := ScreenGetAll(ctx); err == nil && len(screen) > 0 {

@@ -31,15 +31,25 @@ var cli *cliService
 var onceCli sync.Once
 
 func Cli() *cliService {
-	if cli == nil {
-		onceCli.Do(func() {
-			cli = &cliService{
-				clients:    map[string]redis.UniversalClient{},
-				selectedDB: map[string]int{},
-			}
-		})
-	}
+	onceCli.Do(func() {
+		cli = &cliService{
+			clients:    map[string]redis.UniversalClient{},
+			selectedDB: map[string]int{},
+		}
+	})
 	return cli
+}
+
+func (c *cliService) getSelectedDB(server string) int {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	return c.selectedDB[server]
+}
+
+func (c *cliService) setSelectedDB(server string, db int) {
+	c.mutex.Lock()
+	c.selectedDB[server] = db
+	c.mutex.Unlock()
 }
 
 func (c *cliService) runCommand(server, data string) {
@@ -49,10 +59,10 @@ func (c *cliService) runCommand(server, data string) {
 				return cmds[i]
 			})
 			if result, err := client.Do(c.ctx, args...).Result(); err == nil || errors.Is(err, redis.Nil) {
-				if strings.ToLower(cmds[0]) == "select" {
+				if strings.ToLower(cmds[0]) == "select" && len(cmds) > 1 {
 					// switch database
 					if db, ok := strutil.AnyToInt(cmds[1]); ok {
-						c.selectedDB[server] = db
+						c.setSelectedDB(server, db)
 					}
 				}
 
@@ -74,7 +84,7 @@ func (c *cliService) echo(server string, data any, newLineReady bool) {
 		output.Content = strings.Split(str, "\n")
 	}
 	if newLineReady {
-		output.Prompt = fmt.Sprintf("%s:db%d> ", server, c.selectedDB[server])
+		output.Prompt = fmt.Sprintf("%s:db%d> ", server, c.getSelectedDB(server))
 	}
 	EventsEmit(c.ctx, "cmd:output:"+server, output)
 }
@@ -89,21 +99,30 @@ func (c *cliService) echoError(server, data string) {
 
 func (c *cliService) getRedisClient(server string) (redis.UniversalClient, error) {
 	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
 	client, ok := c.clients[server]
-	if !ok {
-		var err error
-		conf := Connection().getConnection(server)
-		if conf == nil {
-			return nil, fmt.Errorf("no connection profile named: %s", server)
-		}
-		if client, err = Connection().createRedisClient(conf.ConnectionConfig); err != nil {
-			return nil, err
-		}
-		c.clients[server] = client
+	c.mutex.Unlock()
+	if ok {
+		return client, nil
 	}
-	return client, nil
+
+	conf := Connection().getConnection(server)
+	if conf == nil {
+		return nil, fmt.Errorf("no connection profile named: %s", server)
+	}
+	newClient, err := Connection().createRedisClient(conf.ConnectionConfig)
+	if err != nil {
+		return nil, err
+	}
+
+	c.mutex.Lock()
+	if existing, exists := c.clients[server]; exists {
+		c.mutex.Unlock()
+		newClient.Close()
+		return existing, nil
+	}
+	c.clients[server] = newClient
+	c.mutex.Unlock()
+	return newClient, nil
 }
 
 func (c *cliService) Start(ctx context.Context) {
@@ -118,7 +137,7 @@ func (c *cliService) StartCli(server string, db int) (resp types.JSResp) {
 		return
 	}
 	client.Do(c.ctx, "select", db)
-	c.selectedDB[server] = db
+	c.setSelectedDB(server, db)
 
 	// monitor input
 	EventsOn(c.ctx, "cmd:input:"+server, func(data ...interface{}) {
@@ -140,12 +159,15 @@ func (c *cliService) StartCli(server string, db int) (resp types.JSResp) {
 // CloseCli close cli session
 func (c *cliService) CloseCli(server string) (resp types.JSResp) {
 	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	if client, ok := c.clients[server]; ok {
-		client.Close()
+	client, ok := c.clients[server]
+	if ok {
 		delete(c.clients, server)
 		delete(c.selectedDB, server)
+	}
+	c.mutex.Unlock()
+
+	if ok && client != nil {
+		client.Close()
 	}
 	EventsOff(c.ctx, "cmd:input:"+server)
 	resp.Success = true
@@ -158,7 +180,16 @@ func (c *cliService) CloseAll() {
 		c.ctxCancel()
 	}
 
-	for server := range c.clients {
-		c.CloseCli(server)
+	c.mutex.Lock()
+	clients := c.clients
+	c.clients = map[string]redis.UniversalClient{}
+	c.selectedDB = map[string]int{}
+	c.mutex.Unlock()
+
+	for server, client := range clients {
+		if client != nil {
+			client.Close()
+		}
+		EventsOff(c.ctx, "cmd:input:"+server)
 	}
 }
