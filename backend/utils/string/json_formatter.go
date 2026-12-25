@@ -146,13 +146,3 @@ func consumeString(iter *ArrayIterator[rune]) string {
 
 	return sb.String()
 }
-
-func convertUnicodeString(str string) string {
-	// TODO: quote UTF-16 characters
-	//if len(str) > 2 {
-	//	if unqStr, err := strconv.Unquote(str); err == nil {
-	//		return strconv.Quote(unqStr)
-	//	}
-	//}
-	return str
-}

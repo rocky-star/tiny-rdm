@@ -110,11 +110,6 @@ func (c *ConnectionsStorage) getConnections() (ret types.Connections) {
 	if len(ret) <= 0 {
 		ret = c.defaultConnections()
 	}
-	//if !sliceutil.AnyMatch(ret, func(i int) bool {
-	//	return ret[i].GroupName == ""
-	//}) {
-	//	ret = append(ret, c.defaultConnections()...)
-	//}
 	return
 }
 

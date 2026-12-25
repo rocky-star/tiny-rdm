@@ -13,8 +13,6 @@ import (
 	"time"
 	"tinyrdm/backend/consts"
 	"tinyrdm/backend/types"
-	"tinyrdm/backend/utils/coll"
-	maputil "tinyrdm/backend/utils/map"
 	redis2 "tinyrdm/backend/utils/redis"
 	sliceutil "tinyrdm/backend/utils/slice"
 
@@ -253,9 +251,8 @@ func (b *browserService) OpenConnection(name string) (resp types.JSResp) {
 				dbs = append(dbs, queryDB(idx))
 			}
 		case "hide":
-			hiddenList := coll.NewSet(selConn.DBFilterList...)
 			for idx := 0; idx < totaldb; idx++ {
-				if !hiddenList.Contains(idx) {
+				if !slices.Contains(selConn.DBFilterList, idx) {
 					dbs = append(dbs, queryDB(idx))
 				}
 			}
@@ -270,11 +267,14 @@ func (b *browserService) OpenConnection(name string) (resp types.JSResp) {
 	var version string
 	if res, err := client.Info(ctx, "server").Result(); err == nil || errors.Is(err, redis.Nil) {
 		info := b.parseInfo(res)
-		serverInfo := maputil.Get(info, "Server", map[string]string{})
+		serverInfo := info["Server"]
 		// Prefer valkey_version if present, fallback to redis_version
-		version = maputil.Get(serverInfo, "valkey_version", "")
+		version = serverInfo["valkey_version"]
 		if version == "" {
-			version = maputil.Get(serverInfo, "redis_version", "1.0.0")
+			version = serverInfo["redis_version"]
+		}
+		if version == "" {
+			version = "1.0.0"
 		}
 	}
 

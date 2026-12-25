@@ -70,14 +70,14 @@ func AnyToString(value interface{}, prefix string, layer int) (s string) {
 			str := AnyToString(ss[i], prefix, layer+1)
 			return prefix + strconv.Itoa(i+1) + ") " + str
 		})
-		s = prefix + sliceutil.JoinString(anyStr, "\r\n")
+		s = prefix + strings.Join(anyStr, "\r\n")
 	case []any:
 		as := value.([]any)
 		anyItems := sliceutil.Map(as, func(i int) string {
 			str := AnyToString(as[i], prefix, layer+1)
 			return prefix + strconv.Itoa(i+1) + ") " + str
 		})
-		s = sliceutil.JoinString(anyItems, "\r\n")
+		s = strings.Join(anyItems, "\r\n")
 	case map[any]any:
 		am := value.(map[any]any)
 		var items []string
@@ -97,7 +97,7 @@ func AnyToString(value interface{}, prefix string, layer int) (s string) {
 			index += 2
 			items = append(items, kk, vv)
 		}
-		s = sliceutil.JoinString(items, "\r\n")
+		s = strings.Join(items, "\r\n")
 	default:
 		b, _ := json.Marshal(value)
 		s = prefix + string(b)
@@ -105,31 +105,6 @@ func AnyToString(value interface{}, prefix string, layer int) (s string) {
 
 	return
 }
-
-//func AnyToHex(val any) (string, bool) {
-//	var src string
-//	switch val.(type) {
-//	case string:
-//		src = val.(string)
-//	case []byte:
-//		src = string(val.([]byte))
-//	}
-//
-//	if len(src) <= 0 {
-//		return "", false
-//	}
-//
-//	var output strings.Builder
-//	for i := range src {
-//		if !utf8.ValidString(src[i : i+1]) {
-//			output.WriteString(fmt.Sprintf("\\x%02x", src[i:i+1]))
-//		} else {
-//			output.WriteString(src[i : i+1])
-//		}
-//	}
-//
-//	return output.String(), true
-//}
 
 func SplitCmd(cmd string) []string {
 	var result []string

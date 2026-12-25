@@ -120,7 +120,7 @@ func (b *browserService) GetSlowLogs(server string, num int64) (resp types.JSRes
 			Timestamp: logs[i].Time.UnixMilli(),
 			Client:    name,
 			Addr:      logs[i].ClientAddr,
-			Cmd:       sliceutil.JoinString(logs[i].Args, " "),
+			Cmd:       strings.Join(logs[i].Args, " "),
 			Cost:      logs[i].Duration.Milliseconds(),
 		}
 	})

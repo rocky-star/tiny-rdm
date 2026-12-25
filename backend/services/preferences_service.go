@@ -13,7 +13,6 @@ import (
 	"tinyrdm/backend/consts"
 	storage2 "tinyrdm/backend/storage"
 	"tinyrdm/backend/types"
-	"tinyrdm/backend/utils/coll"
 	convutil "tinyrdm/backend/utils/convert"
 
 	"github.com/adrg/sysfont"
@@ -82,14 +81,17 @@ type FontItem struct {
 
 func (p *preferencesService) GetFontList() (resp types.JSResp) {
 	finder := sysfont.NewFinder(nil)
-	fontSet := coll.NewSet[string]()
+	seenFonts := map[string]struct{}{}
 	var fontList []FontItem
 	for _, font := range finder.List() {
-		if len(font.Family) > 0 && !strings.HasPrefix(font.Family, ".") && fontSet.Add(font.Family) {
-			fontList = append(fontList, FontItem{
-				Name: font.Family,
-				Path: font.Filename,
-			})
+		if len(font.Family) > 0 && !strings.HasPrefix(font.Family, ".") {
+			if _, exists := seenFonts[font.Family]; !exists {
+				seenFonts[font.Family] = struct{}{}
+				fontList = append(fontList, FontItem{
+					Name: font.Family,
+					Path: font.Filename,
+				})
+			}
 		}
 	}
 	sort.Slice(fontList, func(i, j int) bool {
